@@ -153,6 +153,9 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         listener.onUnavailable = { [weak self] reason in
             self?.announce(reason, interrupt: true)
         }
+        listener.onNothingHeard = { [weak self] in
+            self?.announce("Ik hoorde niets.", interrupt: true)
+        }
     }
 
     // MARK: - Commands

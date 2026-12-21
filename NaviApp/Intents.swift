@@ -150,6 +150,19 @@ struct ReadLiftButtonsIntent: AppIntent {
     }
 }
 
+/// Listen for one command. No Siri phrase (the app has the maximum of ten), but it can
+/// be put on the Action button through the Opdrachten app.
+struct ListenIntent: AppIntent {
+    static var title: LocalizedStringResource = "Luister naar één opdracht"
+    static var openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        Guide.shared.listenOnce()
+        return .result()
+    }
+}
+
 struct ToggleNaviIntent: AppIntent {
     static var title: LocalizedStringResource = "Navi aan of uit"
     static var openAppWhenRun = true

@@ -26,7 +26,7 @@ extension Guide {
                 listener.start()
                 announce("Navi aan. Zeg \(wake) en dan wat je wil.", interrupt: true)
             } else {
-                announce("Navi aan.", interrupt: true)
+                announce("Navi aan. Tik twee keer met twee vingers om iets te vragen.", interrupt: true)
             }
         } else {
             naviMode = false
@@ -35,6 +35,20 @@ extension Guide {
             UIDevice.current.isBatteryMonitoringEnabled = false
             finish()
             announce("Navi uit.", interrupt: true)
+        }
+    }
+
+    /// "Ja?", then listens for one command and turns the microphone off again.
+    /// Triggered by VoiceOver's two-finger double tap or the Opdrachten action.
+    func listenOnce() {
+        guard !listener.isRunning else {
+            announce("Ik luister al. Zeg \(NaviSettings.shared.wakeWord) en dan wat je wil.", interrupt: true)
+            return
+        }
+        announce("Ja?", interrupt: true)
+        // Let "Ja?" finish before the microphone changes the audio.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.listener.listenOnce()
         }
     }
 

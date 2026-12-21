@@ -58,6 +58,8 @@ struct ContentView: View {
                 }
                 .padding()
             }
+            // VoiceOver's two-finger double tap: listen for one command.
+            .accessibilityAction(.magicTap) { guide.listenOnce() }
         }
     }
 

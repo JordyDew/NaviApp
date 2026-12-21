@@ -26,6 +26,8 @@ Uit zichzelf meldt Navi alleen trappen, zebrapaden, liften, randen naar beneden,
 
 Twijfelt Navi, dan zegt hij "mogelijk trap". Bij weinig batterij waarschuwt hij en kan je de spaarstand aanzetten.
 
+**Luisteren en VoiceOver.** Zolang de microfoon aan staat, kan iOS het geluid van VoiceOver naar het oorluidsprekertje sturen, waardoor VoiceOver bijna onhoorbaar wordt. De app zet het geluid dan terug naar de luidspreker. Lukt dat bij jou niet, zet dan in Instellingen "Altijd luisteren naar het wekwoord" uit. Je vraagt Navi dan iets door twee keer met twee vingers op het scherm te tikken, het magische tikgebaar van VoiceOver: Navi zegt "Ja?" en luistert naar één opdracht, zonder wekwoord. Daarna gaat de microfoon weer uit. Die opdracht kan je ook op de actieknop zetten, met de actie "Luister naar één opdracht" in de app Opdrachten.
+
 Navi luistert alleen zolang de app open staat. Camera, LiDAR en microfoon samen gebruiken veel batterij: reken op een uur of twee.
 
 ## Instellingen

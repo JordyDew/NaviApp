@@ -18,8 +18,10 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("Navi") {
-                Toggle("Luisteren naar het wekwoord, zonder Siri", isOn: $settings.listenForWakeWord)
+                Toggle("Altijd luisteren naar het wekwoord. Kan VoiceOver onhoorbaar maken", isOn: $settings.listenForWakeWord)
                     .onChange(of: settings.listenForWakeWord) { _ in guide.listeningSettingChanged() }
+                Text("Altijd kan: tik twee keer met twee vingers, dan luistert Navi naar één opdracht, zonder wekwoord.")
+                    .font(.footnote)
                 TextField("Wekwoord", text: $settings.wakeWord)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()

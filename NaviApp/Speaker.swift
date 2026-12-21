@@ -4,16 +4,49 @@ import AVFoundation
 /// ducks or interrupts other audio: the app keeps its audio session active the whole
 /// time, so ducking would keep VoiceOver muffled or silent for as long as Navi runs.
 enum AudioSetup {
+    private static var listening = false
+    private static var routeObserver: NSObjectProtocol?
+
     /// `listening`: the microphone is on for voice commands.
     static func apply(listening: Bool) {
+        self.listening = listening
         let session = AVAudioSession.sharedInstance()
         if listening {
             try? session.setCategory(.playAndRecord, mode: .default,
                                      options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP])
+            // The phone's own microphone: a Bluetooth headset microphone would switch the
+            // headset to low-quality call audio.
+            if let mic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                try? session.setPreferredInput(mic)
+            }
         } else {
             try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
         }
         try? session.setActive(true)
+        keepOffReceiver()
+        observeRoute()
+    }
+
+    /// With the microphone on, iOS may send sound to the small earpiece speaker, where
+    /// VoiceOver all but disappears. Move it back to the loudspeaker; headphones are left alone.
+    private static func keepOffReceiver() {
+        let session = AVAudioSession.sharedInstance()
+        guard listening else {
+            try? session.overrideOutputAudioPort(.none)
+            return
+        }
+        if session.currentRoute.outputs.contains(where: { $0.portType == .builtInReceiver }) {
+            try? session.overrideOutputAudioPort(.speaker)
+        }
+    }
+
+    private static func observeRoute() {
+        guard routeObserver == nil else { return }
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+        ) { _ in
+            keepOffReceiver()
+        }
     }
 }
 

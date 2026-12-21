@@ -97,11 +97,43 @@ final class VoiceCommandListener {
     private var pending: (text: String, at: Date)?
     private var settleTimer: Timer?
     private var restartTimer: Timer?
+    /// Listening for one command only, without the wake word, then the microphone goes off.
+    private var oneShot = false
+    private var oneShotTimer: Timer?
+
+    /// Called when a one-command listen ends without hearing anything.
+    var onNothingHeard: (() -> Void)?
 
     var isRunning: Bool { running }
 
+    /// Listens continuously for "<wake word> <command>".
     func start() {
         guard !running else { return }
+        withPermission { [weak self] in
+            guard let self else { return }
+            self.oneShot = false
+            self.running = true
+            self.beginSession()
+        }
+    }
+
+    /// Listens for one command (no wake word needed), then turns the microphone off,
+    /// so VoiceOver is not affected the rest of the time.
+    func listenOnce(timeout: TimeInterval = 7) {
+        guard !running else { return }
+        withPermission { [weak self] in
+            guard let self else { return }
+            self.oneShot = true
+            self.running = true
+            self.beginSession()
+            self.oneShotTimer?.invalidate()
+            self.oneShotTimer = Timer.scheduledTimer(withTimeInterval: timeout, repeats: false) { [weak self] _ in
+                self?.finishOneShot()
+            }
+        }
+    }
+
+    private func withPermission(_ then: @escaping () -> Void) {
         SFSpeechRecognizer.requestAuthorization { [weak self] status in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -115,8 +147,7 @@ final class VoiceCommandListener {
                             self.onUnavailable?("Ik mag de microfoon niet gebruiken. Zet ze aan bij Instellingen, NaviApp.")
                             return
                         }
-                        self.running = true
-                        self.beginSession()
+                        then()
                     }
                 }
             }
@@ -125,8 +156,10 @@ final class VoiceCommandListener {
 
     func stop() {
         running = false
+        oneShot = false
         settleTimer?.invalidate()
         restartTimer?.invalidate()
+        oneShotTimer?.invalidate()
         endSession()
         AudioSetup.apply(listening: false)
     }
@@ -169,13 +202,14 @@ final class VoiceCommandListener {
                     self.heard(result.bestTranscription.formattedString, final: result.isFinal)
                 }
                 if error != nil || (result?.isFinal ?? false) {
-                    self.restart()
+                    if self.oneShot { self.finishOneShot() } else { self.restart() }
                 }
             }
         }
 
         // Recognition tasks are limited to about a minute: start a fresh one regularly.
         restartTimer?.invalidate()
+        guard !oneShot else { return }
         restartTimer = Timer.scheduledTimer(withTimeInterval: 50, repeats: false) { [weak self] _ in
             self?.restart()
         }
@@ -202,19 +236,26 @@ final class VoiceCommandListener {
     /// before acting, so the whole command is heard.
     private func heard(_ transcript: String, final: Bool) {
         let wake = NaviSettings.shared.wakeWord.lowercased().trimmingCharacters(in: .whitespaces)
-        guard !wake.isEmpty else { return }
         let lower = transcript.lowercased()
         guard lower.count > handledUpTo else { return }
         let fresh = String(lower.dropFirst(handledUpTo))
         // The recognizer often writes "Navi" as "navy" or "navie": accept those too.
         let variants = wake == "navi" ? [wake, "navy", "navie", "nafi", "nevi", "nabi"] : [wake]
-        guard let range = variants
+        let wakeRange = wake.isEmpty ? nil : variants
             .compactMap({ fresh.range(of: $0, options: .backwards) })
-            .max(by: { $0.upperBound < $1.upperBound }) else { return }
-        let command = String(fresh[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !command.isEmpty else { return }
+            .max(by: { $0.upperBound < $1.upperBound })
+        let command: String
+        if let wakeRange {
+            command = String(fresh[wakeRange.upperBound...])
+        } else if oneShot {
+            command = fresh // asked by gesture: no wake word needed
+        } else {
+            return
+        }
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
 
-        pending = (command, Date())
+        pending = (trimmed, Date())
         settleTimer?.invalidate()
         if final {
             fire(transcriptLength: lower.count)
@@ -229,8 +270,20 @@ final class VoiceCommandListener {
         guard let pending else { return }
         self.pending = nil
         handledUpTo = transcriptLength
+        if oneShot { stop() }
         if let command = VoiceCommand.parse(pending.text) {
             onCommand?(command)
+        }
+    }
+
+    /// Ends a one-command listen: acts on what was heard, if anything.
+    private func finishOneShot() {
+        guard oneShot, running else { return }
+        if pending != nil {
+            fire(transcriptLength: 0)
+        } else {
+            stop()
+            onNothingHeard?()
         }
     }
 }
