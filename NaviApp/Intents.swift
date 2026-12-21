@@ -60,6 +60,17 @@ struct StopGuidanceIntent: AppIntent {
     }
 }
 
+struct ToggleWatchIntent: AppIntent {
+    static var title: LocalizedStringResource = "Obstakelwacht aan of uit"
+    static var openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        Guide.shared.toggleWatchMode()
+        return .result()
+    }
+}
+
 struct NaviShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -84,6 +95,12 @@ struct NaviShortcuts: AppShortcutsProvider {
             phrases: ["Waar is het in \(.applicationName)", "\(.applicationName) waar is het"],
             shortTitle: "Waar is het",
             systemImageName: "location"
+        )
+        AppShortcut(
+            intent: ToggleWatchIntent(),
+            phrases: ["\(.applicationName) obstakelwacht", "Obstakelwacht in \(.applicationName)"],
+            shortTitle: "Obstakelwacht",
+            systemImageName: "exclamationmark.triangle"
         )
         AppShortcut(
             intent: StopGuidanceIntent(),

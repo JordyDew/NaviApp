@@ -14,6 +14,18 @@ De app vervangt de witte stok niet. De stok vangt obstakels op, de app helpt je 
 
 Een zitplaats waar iemand op zit, telt als bezet en wordt overgeslagen.
 
+## Obstakels op hoofdhoogte
+
+De app piept bij obstakels op borst- of hoofdhoogte die je stok mist, zoals takken, borden of de open deur van een bestelwagen. Hoe dichter het obstakel, hoe sneller het piepen. Bij de eerste piep tikt de telefoon ook even.
+
+Iets wat tot op de grond komt, zoals een muur of een persoon, telt niet: dat vindt je stok. Het bereik is ongeveer anderhalve meter, in een strook zo breed als je schouders.
+
+Zet de obstakelwacht aan met de knop of met "NaviApp obstakelwacht". Ze blijft dan aan, ook tussen het zoeken door. Tijdens het zoeken staan de waarschuwingen standaard ook aan; dat zet je uit met de schakelaar in de app.
+
+Dit is een hulpmiddel, geen garantie. Dunne takken en glas ziet de LiDAR niet altijd.
+
+## Draagwijze
+
 Draag de telefoon rechtop in een borsthouder, met de camera naar voren. Links en rechts gaan dan uit van de richting van je borst.
 
 ## Siri
@@ -24,6 +36,7 @@ Zeg bijvoorbeeld:
 - "NaviApp zoek een zitplaats"
 - "NaviApp volgende"
 - "NaviApp waar is het"
+- "NaviApp obstakelwacht"
 - "NaviApp stop"
 
 Voor de actieknop: maak in de app Opdrachten een opdracht met "Zoek object" van NaviApp, en kies die opdracht bij Instellingen, Actieknop.
@@ -46,6 +59,7 @@ Het model herkent de 601 klassen van Open Images V7, dus veel objecten zijn al b
 - `Guide.swift`: zoeken, objecten in de ruimte bijhouden, begeleiden.
 - `Detector.swift`: het herkenningsmodel (Core ML via Vision).
 - `Geometry.swift`: van camerabeeld en diepte naar een punt in de ruimte, en de zinnen voor afstand en richting.
+- `HeadObstacleWatcher.swift`: obstakels op hoofdhoogte uit de LiDAR-diepte, met piepsignaal.
 - `Speaker.swift`: spraak. Als VoiceOver aan staat, gebruikt de app de stem en snelheid van VoiceOver.
 - `Intents.swift`: Siri en Opdrachten.
 

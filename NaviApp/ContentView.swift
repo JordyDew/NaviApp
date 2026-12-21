@@ -21,8 +21,12 @@ struct ContentView: View {
                     .disabled(guide.phase != .guiding)
             }
 
+            bigButton(guide.watchMode ? "Obstakelwacht uit" : "Obstakelwacht aan") { guide.toggleWatchMode() }
+
             bigButton("Stop", role: .destructive) { guide.stop() }
                 .disabled(guide.phase == .idle)
+
+            Toggle("Waarschuw ook tijdens zoeken voor obstakels op hoofdhoogte", isOn: $guide.headWarnings)
         }
         .padding()
     }

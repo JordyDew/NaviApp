@@ -30,11 +30,18 @@ private struct Sighting {
 final class Guide: NSObject, ObservableObject, ARSessionDelegate {
     static let shared = Guide()
 
-    enum Phase { case idle, searching, guiding }
+    /// `watching`: the camera runs only for head-height obstacle warnings.
+    enum Phase { case idle, watching, searching, guiding }
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var status = "Klaar. Kies wat je zoekt."
     @Published private(set) var kind: ObjectKind = .door
+    /// The obstacle watch stays on between searches until it is switched off.
+    @Published private(set) var watchMode = false
+    /// Head-height warnings while searching or guiding (always on in watch mode).
+    @Published var headWarnings = UserDefaults.standard.object(forKey: "headWarnings") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(headWarnings, forKey: "headWarnings") }
+    }
 
     // Tuning
     private let detectionInterval: TimeInterval = 0.25
@@ -48,6 +55,7 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
     private let speaker = Speaker()
     private let detector = Detector()
     private let detectQueue = DispatchQueue(label: "naviapp.detect", qos: .userInitiated)
+    private let obstacles = HeadObstacleWatcher()
 
     private var candidates: [Candidate] = []
     private var targetID: UUID?
@@ -121,10 +129,39 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         }
     }
 
+    /// Stops a search; with the obstacle watch on and no search running, stops the watch.
     func stop() {
-        finish()
-        announce("Gestopt.", interrupt: true)
+        if watchMode, phase == .searching || phase == .guiding {
+            finish()
+            announce("Zoeken gestopt. Obstakelwacht blijft aan.", interrupt: true)
+        } else {
+            watchMode = false
+            finish()
+            announce("Gestopt.", interrupt: true)
+        }
     }
+
+    func setWatchMode(_ on: Bool) {
+        if on {
+            guard ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) else {
+                announce("Obstakelwacht heeft een iPhone met LiDAR nodig.", interrupt: true)
+                return
+            }
+            watchMode = true
+            if phase == .idle {
+                runSession()
+                phase = .watching
+            }
+            UIApplication.shared.isIdleTimerDisabled = true
+            announce("Obstakelwacht aan. Ik piep bij obstakels op hoofdhoogte.", interrupt: true)
+        } else {
+            watchMode = false
+            if phase == .watching { finish() }
+            announce("Obstakelwacht uit.", interrupt: true)
+        }
+    }
+
+    func toggleWatchMode() { setWatchMode(!watchMode) }
 
     // MARK: - Session
 
@@ -132,18 +169,27 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         let configuration = ARWorldTrackingConfiguration()
         configuration.worldAlignment = .gravity
         configuration.planeDetection = [.horizontal, .vertical]
+        // Smoothed depth for placing objects, raw depth for fast obstacle warnings.
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.smoothedSceneDepth) {
             configuration.frameSemantics.insert(.smoothedSceneDepth)
-        } else if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
+        }
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
             configuration.frameSemantics.insert(.sceneDepth)
         }
+        obstacles.reset()
         session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
     }
 
+    /// Ends a search. The session keeps running in watch mode.
     private func finish() {
-        session.pause()
-        phase = .idle
         targetID = nil
+        if watchMode {
+            phase = .watching
+            return
+        }
+        session.pause()
+        obstacles.reset()
+        phase = .idle
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
@@ -154,19 +200,25 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         latestTime = now
         if searchStart == nil { searchStart = now }
 
+        if phase == .watching || headWarnings {
+            obstacles.process(frame)
+        }
+
         let tracking = checkTracking(frame.camera, now: now)
-        if tracking, !detecting, now - lastDetection >= detectionInterval {
+        let looking = phase == .searching || phase == .guiding
+        if looking, tracking, !detecting, now - lastDetection >= detectionInterval {
             startDetection(frame, now: now)
         }
 
         switch phase {
         case .searching: evaluateSearch(now: now)
         case .guiding: updateGuidance(camera: frame.camera, now: now)
-        case .idle: break
+        case .idle, .watching: break
         }
     }
 
     func session(_ session: ARSession, didFailWithError error: Error) {
+        watchMode = false
         finish()
         announce("De camera werkt niet: \(error.localizedDescription)", interrupt: true)
     }
