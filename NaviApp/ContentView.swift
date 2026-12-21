@@ -5,43 +5,59 @@ struct ContentView: View {
     @State private var liftFloor = 0
 
     var body: some View {
-        ScrollView {
-        VStack(spacing: 16) {
-            Text(guide.status)
-                .font(.title2)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: 100)
-                .accessibilityLabel("Status: \(guide.status)")
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    Text(guide.status)
+                        .font(.title2)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity, minHeight: 100)
+                        .accessibilityLabel("Status: \(guide.status)")
 
-            ForEach(ObjectKind.allCases) { kind in
-                bigButton("Zoek \(kind.singular)") { guide.startSearch(kind) }
+                    bigButton(guide.naviMode ? "Navi uit" : "Navi aan") { guide.toggleNaviMode() }
+
+                    ForEach(ObjectKind.allCases) { kind in
+                        bigButton("Zoek \(kind.singular)") { guide.startSearch(kind) }
+                    }
+
+                    HStack(spacing: 16) {
+                        bigButton("Waar is het?") { guide.repeatStatus() }
+                        bigButton("Volgende") { guide.next() }
+                            .disabled(guide.phase != .guiding)
+                    }
+
+                    HStack(spacing: 16) {
+                        bigButton("Lees bordje") { guide.readSigns() }
+                        bigButton("Omweg") { guide.findDetour() }
+                    }
+
+                    HStack(spacing: 16) {
+                        bigButton("Liftknoppen") { guide.startPanel() }
+                        bigButton("Zoek knop \(LiftPanel.spoken(liftFloor))") { guide.findLiftButton(liftFloor) }
+                    }
+                    Stepper("Liftknop: \(LiftPanel.spoken(liftFloor))", value: $liftFloor, in: -3...10)
+
+                    HStack(spacing: 16) {
+                        bigButton("Beschrijf") { guide.describeScene() }
+                        bigButton("Foute melding") { guide.reportIncident() }
+                    }
+
+                    bigButton(guide.watchMode ? "Obstakelwacht uit" : "Obstakelwacht aan") { guide.toggleWatchMode() }
+
+                    bigButton("Stop", role: .destructive) { guide.stop() }
+                        .disabled(guide.phase == .idle)
+
+                    NavigationLink {
+                        SettingsView()
+                    } label: {
+                        Text("Instellingen")
+                            .font(.title3.bold())
+                            .frame(maxWidth: .infinity, minHeight: 56)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .padding()
             }
-
-            HStack(spacing: 16) {
-                bigButton("Waar is het?") { guide.repeatStatus() }
-                bigButton("Volgende") { guide.next() }
-                    .disabled(guide.phase != .guiding)
-            }
-
-            HStack(spacing: 16) {
-                bigButton("Lees bordje") { guide.readSigns() }
-                bigButton("Omweg") { guide.findDetour() }
-            }
-
-            HStack(spacing: 16) {
-                bigButton("Lees liftknoppen") { guide.readLiftButtons() }
-                bigButton("Zoek knop \(LiftPanel.spoken(liftFloor))") { guide.findLiftButton(liftFloor) }
-            }
-            Stepper("Liftknop: \(LiftPanel.spoken(liftFloor))", value: $liftFloor, in: -3...10)
-
-            bigButton(guide.watchMode ? "Obstakelwacht uit" : "Obstakelwacht aan") { guide.toggleWatchMode() }
-
-            bigButton("Stop", role: .destructive) { guide.stop() }
-                .disabled(guide.phase == .idle)
-
-            Toggle("Waarschuw ook tijdens zoeken voor obstakels op hoofdhoogte", isOn: $guide.headWarnings)
-        }
-        .padding()
         }
     }
 

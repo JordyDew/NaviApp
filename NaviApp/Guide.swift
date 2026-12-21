@@ -46,8 +46,8 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
 
     /// `watching`: the camera runs only for head-height obstacle warnings.
     /// `reading`: started from idle only to read a sign. `detour`: walking around an obstacle.
-    /// `button`: guiding a finger to a lift button.
-    enum Phase { case idle, watching, searching, guiding, reading, detour, button }
+    /// `button`: guiding a finger to a lift button. `panel`: naming the button under the finger.
+    enum Phase { case idle, watching, searching, guiding, reading, detour, button, panel }
 
     /// A walk around an obstacle, in one or more legs.
     private struct Detour {
@@ -64,6 +64,8 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var kind: ObjectKind = .door
     /// The obstacle watch stays on between searches until it is switched off.
     @Published private(set) var watchMode = false
+    /// Navi mode: looks around continuously, reports by itself and listens for "Navi ...".
+    @Published private(set) var naviMode = false
     /// Head-height warnings while searching or guiding (always on in watch mode).
     @Published var headWarnings = UserDefaults.standard.object(forKey: "headWarnings") as? Bool ?? true {
         didSet { UserDefaults.standard.set(headWarnings, forKey: "headWarnings") }
@@ -80,7 +82,21 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
     private let speaker = Speaker()
     private let detector = Detector()
     private let detectQueue = DispatchQueue(label: "naviapp.detect", qos: .userInitiated)
-    private let obstacles = HeadObstacleWatcher()
+    private let earcons = EarconPlayer()
+    private lazy var obstacles = ObstacleWatcher(earcons: earcons)
+    private lazy var patrol = Patrol(detector: detector, queue: detectQueue)
+    private let listener = VoiceCommandListener()
+    private let incidents = IncidentLog()
+    private var lastBatteryCheck: TimeInterval = 0
+    private var warnedBattery = false
+    private var describeRequested = false
+    private var describeAskedAt: TimeInterval?
+    private var describing = false
+    private var incidentRequested = false
+    // Lift panel: naming the button under the finger
+    private var panelDescribed = false
+    private var lastPanelFloor: Int?
+    private var lastFingerSeen: TimeInterval = 0
     private let space = SpaceMap()
     private let readQueue = DispatchQueue(label: "naviapp.read", qos: .userInitiated)
 
@@ -125,6 +141,18 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
     override init() {
         super.init()
         session.delegate = self
+        obstacles.onAlert = { [weak self] alert, angle, distance in
+            self?.obstacleAlert(alert, angle: angle, distance: distance)
+        }
+        patrol.onItem = { [weak self] item in
+            self?.patrolItem(item)
+        }
+        listener.onCommand = { [weak self] command in
+            self?.handle(command)
+        }
+        listener.onUnavailable = { [weak self] reason in
+            self?.announce(reason, interrupt: true)
+        }
     }
 
     // MARK: - Commands
@@ -179,8 +207,9 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
     func stop() {
         if watchMode, phase != .idle, phase != .watching {
             finish()
-            announce("Gestopt. Obstakelwacht blijft aan.", interrupt: true)
+            announce(naviMode ? "Gestopt. Navi blijft aan." : "Gestopt. Obstakelwacht blijft aan.", interrupt: true)
         } else {
+            if naviMode { setNaviMode(false); return }
             watchMode = false
             finish()
             announce("Gestopt.", interrupt: true)
@@ -201,9 +230,263 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
             UIApplication.shared.isIdleTimerDisabled = true
             announce("Obstakelwacht aan. Ik piep bij obstakels op hoofdhoogte.", interrupt: true)
         } else {
+            if naviMode { setNaviMode(false); return }
             watchMode = false
             if phase == .watching { finish() }
             announce("Obstakelwacht uit.", interrupt: true)
+        }
+    }
+
+    // MARK: - Navi mode
+
+    func toggleNaviMode() { setNaviMode(!naviMode) }
+
+    func setNaviMode(_ on: Bool) {
+        if on {
+            guard ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) else {
+                announce("Navi heeft een iPhone met LiDAR nodig.", interrupt: true)
+                return
+            }
+            naviMode = true
+            watchMode = true
+            warnedBattery = false
+            patrol.reset()
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            if phase == .idle {
+                runSession()
+                phase = .watching
+            }
+            UIApplication.shared.isIdleTimerDisabled = true
+            let wake = NaviSettings.shared.wakeWord
+            if NaviSettings.shared.listenForWakeWord {
+                listener.start()
+                announce("Navi aan. Zeg \(wake) en dan wat je wil.", interrupt: true)
+            } else {
+                announce("Navi aan.", interrupt: true)
+            }
+        } else {
+            naviMode = false
+            watchMode = false
+            listener.stop()
+            UIDevice.current.isBatteryMonitoringEnabled = false
+            finish()
+            announce("Navi uit.", interrupt: true)
+        }
+    }
+
+    /// Starts or stops listening when the setting changes while Navi mode is on.
+    func listeningSettingChanged() {
+        guard naviMode else { return }
+        if NaviSettings.shared.listenForWakeWord { listener.start() } else { listener.stop() }
+    }
+
+    private func handle(_ command: VoiceCommand) {
+        incidents.record("Gehoord: \(command)")
+        switch command {
+        case .find(let kind): startSearch(kind)
+        case .next: next()
+        case .whereIsIt: repeatStatus()
+        case .readSign: readSigns()
+        case .liftButtons: startPanel()
+        case .liftButton(let floor): findLiftButton(floor)
+        case .detour: findDetour()
+        case .describe: describeScene()
+        case .incident: reportIncident()
+        case .saver:
+            NaviSettings.shared.saverMode.toggle()
+            announce(NaviSettings.shared.saverMode ? "Spaarstand aan." : "Spaarstand uit.", interrupt: true)
+        case .watch: toggleWatchMode()
+        case .stop: stop()
+        case .naviOff: setNaviMode(false)
+        case .unknown: announce("Dat begreep ik niet.", interrupt: true)
+        }
+    }
+
+    private func sideWord(_ angle: Float) -> String {
+        abs(angle) < 20 ? "voor je" : angle < 0 ? "links" : "rechts"
+    }
+
+    private func patrolItem(_ item: Patrol.Item) {
+        guard let camera = latestCamera else { return }
+        let r = Geometry.relative(item.position, from: camera.transform)
+        let pan = EarconPlayer.pan(forAngle: r.angle)
+        var words: String
+        var urgent = false
+        switch item.kind {
+        case .stairs:
+            let h = item.height ?? 0
+            earcons.play(h > 0.15 ? .stairsUp : h < -0.15 ? .stairsDown : .stairsUnknown, pan: pan)
+            words = (item.doubtful ? "Mogelijk trap" : "Trap") + (h > 0.15 ? " omhoog" : h < -0.15 ? " omlaag" : "")
+            urgent = h < -0.15
+        case .crosswalk:
+            earcons.play(.crosswalk, pan: pan)
+            words = "Zebrapad"
+        case .lift:
+            earcons.play(.lift, pan: pan)
+            words = "Lift"
+        }
+        words += ", \(sideWord(r.angle)), \(Phrases.distance(r.distance))"
+        incidents.record("Gemeld: \(words)")
+        if NaviSettings.shared.wordWithSound {
+            say(words + ".", interrupt: urgent)
+        }
+    }
+
+    private func obstacleAlert(_ alert: ObstacleWatcher.Alert, angle: Float, distance: Float) {
+        incidents.record("Obstakel: \(alert), \(Phrases.distance(distance)), \(sideWord(angle))")
+        // The sound says enough for obstacles; a drop is worth a word.
+        if alert == .drop, NaviSettings.shared.wordWithSound {
+            say("Opgelet, rand naar beneden, \(sideWord(angle)).", interrupt: true)
+        }
+    }
+
+    private var obstacleOptions: ObstacleWatcher.Options {
+        let settings = NaviSettings.shared
+        if naviMode {
+            return ObstacleWatcher.Options(headHeight: settings.announceHeadHeight,
+                                           near: settings.announceNearObstacles,
+                                           drop: settings.announceDrops)
+        }
+        return ObstacleWatcher.Options(headHeight: true, near: false, drop: false)
+    }
+
+    private func checkBattery(now: TimeInterval) {
+        guard naviMode, now - lastBatteryCheck >= 30 else { return }
+        lastBatteryCheck = now
+        let settings = NaviSettings.shared
+        let level = UIDevice.current.batteryLevel
+        guard level >= 0 else { return }
+        if level > Float(settings.batteryWarningLevel) + 0.05 { warnedBattery = false }
+        if !warnedBattery, level <= Float(settings.batteryWarningLevel), !settings.saverMode {
+            warnedBattery = true
+            let wake = settings.wakeWord
+            announce("Batterij \(Int(level * 100)) procent. Zeg \(wake) zuinig voor de spaarstand.", interrupt: true)
+        }
+    }
+
+    // MARK: - Describe and incident report
+
+    func describeScene() {
+        guard NaviSettings.shared.cloudDescriptions else {
+            announce("Beschrijven via Claude staat uit. Zet het aan in de instellingen.", interrupt: true)
+            return
+        }
+        guard APIKeyStore.key != nil else {
+            announce("Er is nog geen sleutel voor Claude ingevuld in de instellingen.", interrupt: true)
+            return
+        }
+        if phase == .idle {
+            runSession()
+            phase = .reading
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
+        describeRequested = true
+        describeAskedAt = nil
+    }
+
+    private func startDescribing(_ frame: ARFrame) {
+        describeRequested = false
+        guard !describing, let jpeg = SceneDescriber.jpeg(from: frame.capturedImage) else { return }
+        describing = true
+        announce("Ik stuur een beeld naar Claude.", interrupt: true)
+        SceneDescriber.describe(jpeg: jpeg) { [weak self] result in
+            guard let self else { return }
+            self.describing = false
+            switch result {
+            case .success(let text): self.announce(text, interrupt: true)
+            case .failure(.noKey): self.announce("Er is geen sleutel voor Claude ingevuld.", interrupt: true)
+            case .failure(.network): self.announce("Geen verbinding met Claude.", interrupt: true)
+            case .failure(.refused): self.announce("Claude wou dit beeld niet beschrijven.", interrupt: true)
+            case .failure(.bad(let reason)): self.announce("Beschrijven lukte niet: \(reason)", interrupt: true)
+            }
+            self.quietUntil = self.latestTime + 8
+            if self.phase == .reading { self.finish() }
+        }
+    }
+
+    func reportIncident() {
+        guard NaviSettings.shared.incidentReports else {
+            announce("Foute meldingen bewaren staat uit.", interrupt: true)
+            return
+        }
+        if phase == .idle {
+            // Nothing running: save the log without a picture.
+            saveIncident(picture: nil)
+            return
+        }
+        incidentRequested = true
+    }
+
+    private func saveIncident(picture: Data?) {
+        incidentRequested = false
+        let extra = "Stand: \(phase), object: \(kind.singular), laatste melding: \(status)"
+        if incidents.save(picture: picture, extra: extra) != nil {
+            announce("Foute melding bewaard.", interrupt: true)
+        } else {
+            announce("Bewaren lukte niet.", interrupt: true)
+        }
+    }
+
+    // MARK: - Lift panel
+
+    /// "Navi, knoppen": reads the buttons, then names the button under the finger.
+    func startPanel() {
+        guard NaviSettings.shared.nameButtonUnderFinger else {
+            readLiftButtons()
+            return
+        }
+        guard ARWorldTrackingConfiguration.isSupported else { return }
+        if phase == .idle { runSession() }
+        detour = nil
+        targetID = nil
+        phase = .panel
+        panelDescribed = false
+        lastPanelFloor = nil
+        lastFingerSeen = latestTime
+        buttonStart = nil
+        UIApplication.shared.isIdleTimerDisabled = true
+        announce("Knoppen. Richt je borst naar het paneel.", interrupt: true)
+    }
+
+    private func updatePanel(_ frame: ARFrame, now: TimeInterval) {
+        if buttonStart == nil { buttonStart = now; lastFingerSeen = now }
+        guard !buttonBusy, now - lastButtonRun >= 0.25 else { return }
+        buttonBusy = true
+        lastButtonRun = now
+        let pixels = frame.capturedImage
+        readQueue.async { [weak self] in
+            let reading = LiftPanel.read(pixels, findFinger: true)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.buttonBusy = false
+                guard self.phase == .panel else { return }
+                self.handlePanel(reading, now: now)
+            }
+        }
+    }
+
+    private func handlePanel(_ reading: LiftPanel.Reading, now: TimeInterval) {
+        if !panelDescribed, reading.buttons.count >= 2 {
+            panelDescribed = true
+            announce(LiftPanel.describe(reading.buttons) + " Breng je vinger naar het paneel.", interrupt: true)
+            lastFingerSeen = now
+            return
+        }
+        if let finger = reading.fingertip {
+            lastFingerSeen = now
+            let under = reading.buttons
+                .filter { $0.box.insetBy(dx: -$0.box.width * 0.6, dy: -$0.box.height * 0.6).contains(finger) }
+                .min { hypot($0.box.midX - finger.x, $0.box.midY - finger.y) < hypot($1.box.midX - finger.x, $1.box.midY - finger.y) }
+            if let under, under.floor != lastPanelFloor {
+                lastPanelFloor = under.floor
+                say(LiftPanel.spoken(under.floor), interrupt: true)
+            }
+        } else if now - lastFingerSeen > 60 {
+            finish()
+            announce("Knoppen gestopt.", interrupt: true)
+        } else if !panelDescribed, now - (buttonStart ?? now) > 8 {
+            panelDescribed = true
+            announce("Ik zie geen liftknoppen. Ga dichter bij het paneel staan.", interrupt: true)
         }
     }
 
@@ -291,6 +574,7 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         }
         obstacles.reset()
         space.reset()
+        patrol.reset()
         session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
     }
 
@@ -300,6 +584,7 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         detour = nil
         readRequested = false
         previousPixels = nil
+        lastPanelFloor = nil
         if watchMode {
             phase = .watching
             return
@@ -318,10 +603,20 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         latestTime = now
         if searchStart == nil { searchStart = now }
 
-        if phase == .watching || headWarnings {
-            obstacles.process(frame)
-        }
         space.process(frame)
+        if naviMode || phase == .watching || headWarnings {
+            obstacles.process(frame, floorY: space.floorHeight, options: obstacleOptions)
+        }
+        if naviMode, phase == .watching {
+            patrol.process(frame, floorY: space.floorHeight)
+        }
+        checkBattery(now: now)
+        if describeRequested {
+            // Give a freshly started camera a moment to expose.
+            if describeAskedAt == nil { describeAskedAt = now }
+            if let asked = describeAskedAt, now - asked >= 0.7 { startDescribing(frame) }
+        }
+        if incidentRequested { saveIncident(picture: SceneDescriber.jpeg(from: frame.capturedImage, maxSide: 960)) }
 
         let tracking = checkTracking(frame.camera, now: now)
         let objectPhase = phase == .detour ? (detour?.previous ?? .idle) : phase
@@ -343,6 +638,7 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         case .guiding: updateGuidance(camera: frame.camera, now: now)
         case .detour: updateDetour(camera: frame.camera, now: now, tracking: tracking)
         case .button: updateButton(frame, now: now)
+        case .panel: updatePanel(frame, now: now)
         case .idle, .watching, .reading: break
         }
     }
@@ -645,7 +941,7 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         let turned = pendingBucket != stableBucket && now - pendingSince >= 0.6
         let step: Float = r.distance > 4 ? 2 : 1
         let moved = abs(lastSpokenDistance - r.distance) >= step
-        let quiet = now - lastSpokenAt >= 6
+        let quiet = now - lastSpokenAt >= NaviSettings.shared.guidanceInterval
 
         guard turned || moved || quiet else { return }
         if !turned, speaker.isSpeaking { return }
@@ -879,12 +1175,14 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
 
     /// Speaks and shows the text as the status line.
     private func announce(_ text: String, interrupt: Bool = false) {
+        incidents.record(text)
         status = text
         speaker.say(text, interrupt: interrupt)
     }
 
     /// Speaks a guidance update; the status line shows it too, without VoiceOver re-reading it.
     private func say(_ text: String, interrupt: Bool) {
+        incidents.record(text)
         status = text
         speaker.say(text, interrupt: interrupt)
     }

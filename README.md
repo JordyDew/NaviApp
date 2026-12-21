@@ -4,6 +4,34 @@ Een iPhone-app die blinde en slechtziende mensen naar een object begeleidt: een 
 
 De app vervangt de witte stok niet. De stok vangt obstakels op, de app helpt je enkel het doel te vinden. Gebruik ze niet om over te steken.
 
+## Navi-stand
+
+Zet de Navi-stand aan met de knop Navi aan, of met "NaviApp Navi" via Siri of de actieknop. Navi kijkt dan voortdurend mee en luistert naar je, zonder Siri. Zeg "Navi" en meteen daarna wat je wil:
+
+- "Navi, zoek een deur", "Navi, breng me naar de lift"
+- "Navi, volgende", "Navi, waar is het"
+- "Navi, lees bordje", "Navi, omweg"
+- "Navi, knoppen": leest de liftknoppen voor en noemt daarna meteen de knop waar je vinger op staat. "Navi, knop 3" brengt je vinger naar knop 3.
+- "Navi, beschrijf": stuurt één foto naar Claude voor een korte beschrijving. Alleen als je dat in de instellingen toestaat en een sleutel invult.
+- "Navi, foute melding": bewaart dat moment (de meldingen van de laatste minuut en één foto) om de app te verbeteren. Verder wordt niets bewaard.
+- "Navi, zuinig": spaarstand aan of uit.
+- "Navi, stop" stopt wat Navi aan het doen is; nog eens "stop", of "Navi uit", zet Navi uit.
+
+Uit zichzelf meldt Navi alleen trappen, zebrapaden, liften, randen naar beneden, obstakels op hoofdhoogte en obstakels die te dichtbij komen. Elk heeft een eigen geluid, en met een hoofdtelefoon hoor je het links of rechts:
+
+- trap omhoog: drie stijgende tonen; trap omlaag: drie dalende tonen; trap, richting onbekend: twee gelijke tonen;
+- zebrapad: drie korte klikjes; lift: een zacht belletje;
+- rand naar beneden: een dalende fluittoon, met "Opgelet, rand naar beneden";
+- hoofdhoogte: een hoge piep; te dichtbij: een lage piep. Hoe dichter, hoe sneller.
+
+Twijfelt Navi, dan zegt hij "mogelijk trap". Bij weinig batterij waarschuwt hij en kan je de spaarstand aanzetten.
+
+Navi luistert alleen zolang de app open staat. Camera, LiDAR en microfoon samen gebruiken veel batterij: reken op een uur of twee.
+
+## Instellingen
+
+Alles hierboven is in te stellen in Instellingen, onderaan het hoofdscherm: het wekwoord, wat Navi uit zichzelf meldt, de afstanden, de geluiden en de richting, een kort woord bij het geluid, een eigen stem of de stem van VoiceOver, de spreeksnelheid, de spaarstand en de batterijwaarschuwing, beschrijven via Claude met je sleutel, en het bewaren van foute meldingen.
+
 ## Hoe het werkt
 
 1. Je vraagt een object: met Siri, met de actieknop, of met een knop in de app.
@@ -89,12 +117,18 @@ Het model herkent de 601 klassen van Open Images V7, dus veel objecten zijn al b
 - `Guide.swift`: zoeken, objecten in de ruimte bijhouden, begeleiden.
 - `Detector.swift`: het herkenningsmodel (Core ML via Vision).
 - `Geometry.swift`: van camerabeeld en diepte naar een punt in de ruimte, en de zinnen voor afstand en richting.
-- `HeadObstacleWatcher.swift`: obstakels op hoofdhoogte uit de LiDAR-diepte, met piepsignaal.
+- `HeadObstacleWatcher.swift`: obstakels op hoofdhoogte, te dichtbij en randen naar beneden uit de LiDAR-diepte.
 - `CrosswalkDetector.swift`: zebrapaden herkennen aan de strepen op de grond.
 - `StepMotion.swift`: beweging van roltreden meten.
 - `LiftPanel.swift`: liftknoppen lezen en je wijsvinger volgen.
 - `SpaceMap.swift`: kaart van vloer en obstakels rond je, om een omweg te zoeken.
 - `SignReader.swift`: tekst op bordjes herkennen en groeperen.
+- `Patrol.swift`: Navi kijkt mee en meldt trappen, zebrapaden en liften.
+- `VoiceCommands.swift`: luisteren naar "Navi ..." zonder Siri.
+- `Earcons.swift`: de geluiden per soort, links of rechts.
+- `NaviSettings.swift` en `SettingsView.swift`: de instellingen.
+- `SceneDescriber.swift`: beschrijven via Claude.
+- `IncidentLog.swift`: foute meldingen.
 - `Speaker.swift`: spraak. Als VoiceOver aan staat, gebruikt de app de stem en snelheid van VoiceOver.
 - `Intents.swift`: Siri en Opdrachten.
 

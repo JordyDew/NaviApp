@@ -26,7 +26,11 @@ targets:
         CFBundleDevelopmentRegion: nl
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        NSCameraUsageDescription: NaviApp gebruikt de camera om deuren, zitplaatsen en vuilbakken te herkennen en je erheen te begeleiden.
+        NSCameraUsageDescription: NaviApp gebruikt de camera om deuren, trappen, zebrapaden en andere dingen te herkennen en je erheen te begeleiden.
+        NSMicrophoneUsageDescription: NaviApp luistert in de Navi-stand naar je spraakcommando's, zoals Navi zoek een deur.
+        NSSpeechRecognitionUsageDescription: NaviApp zet je spraakcommando's op het toestel om in tekst.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         UILaunchScreen: {}
         UIRequiredDeviceCapabilities: [arkit]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]

@@ -145,13 +145,30 @@ struct ReadLiftButtonsIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        Guide.shared.readLiftButtons()
+        Guide.shared.startPanel()
+        return .result()
+    }
+}
+
+struct ToggleNaviIntent: AppIntent {
+    static var title: LocalizedStringResource = "Navi aan of uit"
+    static var openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        Guide.shared.toggleNaviMode()
         return .result()
     }
 }
 
 struct NaviShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: ToggleNaviIntent(),
+            phrases: ["\(.applicationName) Navi", "Navi aan met \(.applicationName)", "Start Navi in \(.applicationName)"],
+            shortTitle: "Navi aan of uit",
+            systemImageName: "figure.walk"
+        )
         AppShortcut(
             intent: FindObjectIntent(),
             phrases: [
