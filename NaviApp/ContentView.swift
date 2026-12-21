@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @ObservedObject private var guide = Guide.shared
+    @State private var liftFloor = 0
 
     var body: some View {
         ScrollView {
@@ -26,6 +27,12 @@ struct ContentView: View {
                 bigButton("Lees bordje") { guide.readSigns() }
                 bigButton("Omweg") { guide.findDetour() }
             }
+
+            HStack(spacing: 16) {
+                bigButton("Lees liftknoppen") { guide.readLiftButtons() }
+                bigButton("Zoek knop \(LiftPanel.spoken(liftFloor))") { guide.findLiftButton(liftFloor) }
+            }
+            Stepper("Liftknop: \(LiftPanel.spoken(liftFloor))", value: $liftFloor, in: -3...10)
 
             bigButton(guide.watchMode ? "Obstakelwacht uit" : "Obstakelwacht aan") { guide.toggleWatchMode() }
 

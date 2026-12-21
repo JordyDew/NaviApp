@@ -16,9 +16,13 @@ struct Candidate {
     /// Smoothed step motion (escalators), positive = away from the wearer.
     var motion: Float = 0
     var motionCount = 0
+    /// Share of sightings that looked like a lift door.
+    var liftScore: Float = 0
+    var liftSamples = 0
 
     var confirmed: Bool { hits >= 2 }
     var occupied: Bool { occupiedScore > 0.5 }
+    var looksLikeLift: Bool { liftSamples >= 2 && liftScore > 0.3 }
     var meanHeight: Float? { heightCount > 0 ? heightSum / heightCount : nil }
     var moving: Bool { motionCount >= 3 && abs(motion) > 0.01 }
 }
@@ -32,6 +36,7 @@ private struct Sighting {
     let place: Place
     let occupied: Bool
     var motion: Float? = nil
+    var liftEvidence: Bool? = nil
 }
 
 /// Finds an object with the camera and guides the wearer to it by speech.
@@ -41,7 +46,8 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
 
     /// `watching`: the camera runs only for head-height obstacle warnings.
     /// `reading`: started from idle only to read a sign. `detour`: walking around an obstacle.
-    enum Phase { case idle, watching, searching, guiding, reading, detour }
+    /// `button`: guiding a finger to a lift button.
+    enum Phase { case idle, watching, searching, guiding, reading, detour, button }
 
     /// A walk around an obstacle, in one or more legs.
     private struct Detour {
@@ -81,7 +87,16 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
     private var detour: Detour?
     private var readRequestedAt: TimeInterval?
     private var readRequested = false
+    private var readsLiftButtons = false
     private var reading = false
+
+    // Lift button guidance
+    private var buttonFloor = 0
+    private var buttonStart: TimeInterval?
+    private var buttonBusy = false
+    private var lastButtonRun: TimeInterval = 0
+    private var lastButtonSpeech: TimeInterval = 0
+    private var saidButtonMissing = false
     /// Guidance stays quiet until then, so a sign being read out is not cut off.
     private var quietUntil: TimeInterval = 0
 
@@ -206,8 +221,33 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
             UIApplication.shared.isIdleTimerDisabled = true
         }
         readRequested = true
+        readsLiftButtons = false
         readRequestedAt = nil
         announce("Ik lees.", interrupt: true)
+    }
+
+    /// Reads the lift buttons in view, top to bottom.
+    func readLiftButtons() {
+        readSigns()
+        readsLiftButtons = true
+    }
+
+    /// Guides the index finger to the button for `floor`.
+    func findLiftButton(_ floor: Int) {
+        guard ARWorldTrackingConfiguration.isSupported else {
+            announce("Dit toestel ondersteunt geen ARKit.", interrupt: true)
+            return
+        }
+        if phase == .idle { runSession() }
+        detour = nil
+        targetID = nil
+        phase = .button
+        buttonFloor = floor
+        buttonStart = nil
+        saidButtonMissing = false
+        lastButtonSpeech = 0
+        UIApplication.shared.isIdleTimerDisabled = true
+        announce("Ik zoek knop \(LiftPanel.spoken(floor)). Richt je borst naar het paneel.", interrupt: true)
     }
 
     /// Finds a free way around what is in front, towards the object being guided to
@@ -302,6 +342,7 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         case .searching: evaluateSearch(now: now)
         case .guiding: updateGuidance(camera: frame.camera, now: now)
         case .detour: updateDetour(camera: frame.camera, now: now, tracking: tracking)
+        case .button: updateButton(frame, now: now)
         case .idle, .watching, .reading: break
         }
     }
@@ -354,6 +395,12 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
                 }
             } else {
                 let detections = detector.detect(pixels)
+                var liftHints: [CGRect] = []
+                var handles: [CGRect] = []
+                if kind == .elevator, detections.contains(where: { kind.labels.contains($0.label) && $0.confidence >= kind.minConfidence }) {
+                    liftHints = LiftPanel.liftHints(pixels)
+                    handles = detections.filter { $0.label == "door handle" && $0.confidence >= 0.3 }.map(\.box)
+                }
                 let people = detections
                     .filter { ObjectKind.personLabels.contains($0.label) && $0.confidence >= 0.4 }
                     .map(\.box)
@@ -371,6 +418,12 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
                     }
                     if let previous {
                         sighting.motion = StepMotion.verticalMotion(previous: previous, current: pixels, uprightBox: d.box)
+                    }
+                    if kind == .elevator {
+                        let hasHandle = handles.contains { d.box.contains(CGPoint(x: $0.midX, y: $0.midY)) }
+                        let around = d.box.insetBy(dx: -d.box.width * 0.6, dy: -d.box.height * 0.3)
+                        let hinted = liftHints.contains { around.contains(CGPoint(x: $0.midX, y: $0.midY)) }
+                        sighting.liftEvidence = !hasHandle && hinted
                     }
                     sightings.append(sighting)
                 }
@@ -432,6 +485,11 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
             c.heightSum += p.y - floorY
             c.heightCount += 1
         }
+        if let evidence = sighting.liftEvidence {
+            let value: Float = evidence ? 1 : 0
+            c.liftScore = c.liftSamples == 0 ? value : c.liftScore * 0.7 + value * 0.3
+            c.liftSamples += 1
+        }
         if let motion = sighting.motion {
             c.motion = c.motionCount == 0 ? motion : c.motion * 0.7 + motion * 0.3
             c.motionCount += 1
@@ -446,6 +504,7 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
             switch kind {
             case .escalator: return c.moving
             case .stairs: return !c.moving
+            case .elevator: return c.looksLikeLift
             default: return true
             }
         }
@@ -478,6 +537,8 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
             return "\(capitalizedFirst(describe(c))), ongeveer 1 meter voor je. Zoek de leuning."
         case .crosswalk:
             return "Zebrapad ongeveer 1 meter voor je. Luister zelf naar het verkeer."
+        case .elevator:
+            return "Lift ongeveer 1 meter voor je. De knop zit meestal naast de deur. Zeg liftknoppen om ze te laten voorlezen."
         default:
             return "\(kind.capitalized) recht voor je, op armlengte."
         }
@@ -714,6 +775,19 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         let confidence = depth?.confidenceMap
         let camera = frame.camera
 
+        if readsLiftButtons {
+            readsLiftButtons = false
+            readQueue.async { [weak self] in
+                let reading = LiftPanel.read(pixels, findFinger: false)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.reading = false
+                    self.announce(LiftPanel.describe(reading.buttons), interrupt: true)
+                    if self.phase == .reading { self.finish() }
+                }
+            }
+            return
+        }
         readQueue.async { [weak self] in
             let signs = SignReader.read(pixels, depthMap: depthMap, confidence: confidence, camera: camera)
             DispatchQueue.main.async {
@@ -728,8 +802,9 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         if signs.isEmpty {
             text = "Ik zie geen tekst. Richt je borst naar het bordje en vraag het opnieuw."
         } else {
-            text = signs.prefix(3).map { sign in
-                "Bordje \(place(of: sign, camera: camera)): \(String(sign.text.prefix(200)))."
+            text = signs.prefix(3).map { (sign: SignText) -> String in
+                let arrows = sign.arrows.isEmpty ? "" : ", pijl " + sign.arrows.joined(separator: " en pijl ")
+                return "Bordje \(place(of: sign, camera: camera)): \(String(sign.text.prefix(200)))\(arrows)."
             }.joined(separator: " ")
         }
         announce(text, interrupt: true)
@@ -746,6 +821,58 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         }
         let side = sign.box.midX < 0.35 ? "links" : sign.box.midX > 0.65 ? "rechts" : "voor je"
         return "\(side)\(height)"
+    }
+
+    // MARK: - Lift buttons
+
+    private func updateButton(_ frame: ARFrame, now: TimeInterval) {
+        if buttonStart == nil { buttonStart = now }
+        guard !buttonBusy, now - lastButtonRun >= 0.3 else { return }
+        buttonBusy = true
+        lastButtonRun = now
+        let pixels = frame.capturedImage
+        let floor = buttonFloor
+        readQueue.async { [weak self] in
+            let reading = LiftPanel.read(pixels, findFinger: true)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.buttonBusy = false
+                guard self.phase == .button, self.buttonFloor == floor else { return }
+                self.handleButton(reading, now: now)
+            }
+        }
+    }
+
+    private func handleButton(_ reading: LiftPanel.Reading, now: TimeInterval) {
+        let name = "knop \(LiftPanel.spoken(buttonFloor))"
+        guard let button = reading.buttons.first(where: { $0.floor == buttonFloor }) else {
+            let elapsed = now - (buttonStart ?? now)
+            if elapsed > 40 {
+                finish()
+                announce("Ik heb \(name) niet gevonden.", interrupt: true)
+            } else if elapsed > 8, !saidButtonMissing {
+                saidButtonMissing = true
+                announce("Ik zie \(name) nog niet. Ga dichter bij het paneel staan.", interrupt: true)
+            }
+            return
+        }
+
+        guard let finger = reading.fingertip else {
+            if now - lastButtonSpeech >= 3 {
+                lastButtonSpeech = now
+                announce("\(name.prefix(1).uppercased() + name.dropFirst()) zit \(LiftPanel.region(of: button.box)). Breng je wijsvinger naar het paneel.")
+            }
+            return
+        }
+
+        guard let move = LiftPanel.instruction(finger: finger, button: button.box) else {
+            finish()
+            announce("Je vinger staat op \(name). Druk.", interrupt: true)
+            return
+        }
+        guard now - lastButtonSpeech >= 1, !speaker.isSpeaking else { return }
+        lastButtonSpeech = now
+        say(move, interrupt: false)
     }
 
     // MARK: - Speech

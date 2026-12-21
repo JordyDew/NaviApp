@@ -10,6 +10,7 @@ enum ObjectKind: String, CaseIterable, Identifiable {
     case stairs
     case escalator
     case crosswalk
+    case elevator
 
     var id: String { rawValue }
 
@@ -21,6 +22,7 @@ enum ObjectKind: String, CaseIterable, Identifiable {
         case .stairs: return "trap"
         case .escalator: return "roltrap"
         case .crosswalk: return "zebrapad"
+        case .elevator: return "lift"
         }
     }
 
@@ -32,6 +34,7 @@ enum ObjectKind: String, CaseIterable, Identifiable {
         case .stairs: return "trappen"
         case .escalator: return "roltrappen"
         case .crosswalk: return "zebrapaden"
+        case .elevator: return "liften"
         }
     }
 
@@ -46,6 +49,9 @@ enum ObjectKind: String, CaseIterable, Identifiable {
         case .trashBin: return ["waste container"]
         case .stairs, .escalator: return ["stairs"]
         case .crosswalk: return []
+        // No lift class either: a lift is a door without a handle, with floor numbers
+        // or the word "lift" next to or above it.
+        case .elevator: return ["door"]
         }
     }
 
@@ -59,7 +65,7 @@ enum ObjectKind: String, CaseIterable, Identifiable {
     /// Two sightings closer than this (horizontally, in metres) are the same object.
     var mergeRadius: Float {
         switch self {
-        case .door: return 0.8
+        case .door, .elevator: return 0.8
         case .seat, .trashBin: return 0.5
         case .stairs, .escalator: return 1.0
         case .crosswalk: return 1.5
@@ -70,7 +76,7 @@ enum ObjectKind: String, CaseIterable, Identifiable {
     var arrivalDistance: Float {
         switch self {
         case .stairs, .escalator: return 1.2
-        case .crosswalk: return 1.0
+        case .crosswalk, .elevator: return 1.0
         default: return 0.9
         }
     }
