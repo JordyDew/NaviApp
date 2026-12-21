@@ -1,14 +1,29 @@
 import AVFoundation
 
+/// How NaviApp shares audio with VoiceOver and other apps. Navi always mixes in and never
+/// ducks or interrupts other audio: the app keeps its audio session active the whole
+/// time, so ducking would keep VoiceOver muffled or silent for as long as Navi runs.
+enum AudioSetup {
+    /// `listening`: the microphone is on for voice commands.
+    static func apply(listening: Bool) {
+        let session = AVAudioSession.sharedInstance()
+        if listening {
+            try? session.setCategory(.playAndRecord, mode: .default,
+                                     options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP])
+        } else {
+            try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        }
+        try? session.setActive(true)
+    }
+}
+
 /// Speaks in Dutch with Navi's own voice and rate (from the settings), or with
 /// VoiceOver's voice and rate when that is chosen.
 final class Speaker {
     private let synthesizer = AVSpeechSynthesizer()
 
     init() {
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .voicePrompt, options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
-        try? session.setActive(true)
+        AudioSetup.apply(listening: false)
     }
 
     var isSpeaking: Bool { synthesizer.isSpeaking }

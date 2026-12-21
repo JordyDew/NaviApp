@@ -128,8 +128,7 @@ final class VoiceCommandListener {
         settleTimer?.invalidate()
         restartTimer?.invalidate()
         endSession()
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .voicePrompt, options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
+        AudioSetup.apply(listening: false)
     }
 
     private func beginSession() {
@@ -138,15 +137,7 @@ final class VoiceCommandListener {
             running = false
             return
         }
-        let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP, .duckOthers, .mixWithOthers])
-            try session.setActive(true)
-        } catch {
-            onUnavailable?("De microfoon kan niet starten.")
-            running = false
-            return
-        }
+        AudioSetup.apply(listening: true)
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
@@ -215,7 +206,11 @@ final class VoiceCommandListener {
         let lower = transcript.lowercased()
         guard lower.count > handledUpTo else { return }
         let fresh = String(lower.dropFirst(handledUpTo))
-        guard let range = fresh.range(of: wake, options: .backwards) else { return }
+        // The recognizer often writes "Navi" as "navy" or "navie": accept those too.
+        let variants = wake == "navi" ? [wake, "navy", "navie", "nafi", "nevi", "nabi"] : [wake]
+        guard let range = variants
+            .compactMap({ fresh.range(of: $0, options: .backwards) })
+            .max(by: { $0.upperBound < $1.upperBound }) else { return }
         let command = String(fresh[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !command.isEmpty else { return }
 
