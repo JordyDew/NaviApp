@@ -60,6 +60,22 @@ final class GeometryTests: XCTestCase {
     }
 }
 
+final class FloorTests: XCTestCase {
+    /// A few points down a stairwell must not pull the floor down with them.
+    func testFloorIsTheDensestBandNotTheLowest() {
+        let floor = (0..<40).map { i in simd_float3(Float(i) * 0.05, -1.3, -1) }
+        let stairwell = (0..<10).map { i in simd_float3(Float(i) * 0.05, -1.8, -2) }
+        let estimate = SpaceMap.estimateFloor(floor + stairwell, cameraY: 0)
+        XCTAssertNotNil(estimate)
+        XCTAssertEqual(estimate ?? 0, -1.3, accuracy: 0.03)
+    }
+
+    func testNoFloorWithTooFewPoints() {
+        let points = (0..<10).map { i in simd_float3(Float(i), -1.3, 0) }
+        XCTAssertNil(SpaceMap.estimateFloor(points, cameraY: 0))
+    }
+}
+
 final class VoiceCommandTests: XCTestCase {
     func testFindObjects() {
         XCTAssertEqual(VoiceCommand.parse("zoek een deur"), .find(.door))

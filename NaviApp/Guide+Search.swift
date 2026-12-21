@@ -26,7 +26,7 @@ extension Guide {
 
             if kind == .crosswalk {
                 if let floorY {
-                    sightings = CrosswalkDetector.detect(pixels, camera: camera, floorY: floorY)
+                    sightings = CrosswalkDetector.detect(pixels, camera: camera, floorY: floorY, depthMap: depthMap)
                         .map { Sighting(place: .point($0), occupied: false) }
                 }
             } else {

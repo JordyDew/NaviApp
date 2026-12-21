@@ -111,7 +111,7 @@ final class Patrol {
             }
 
             if wantCrosswalk, let floorY {
-                for p in CrosswalkDetector.detect(pixels, camera: camera, floorY: floorY) {
+                for p in CrosswalkDetector.detect(pixels, camera: camera, floorY: floorY, depthMap: depthMap) {
                     sightings.append(Sighting(kind: .crosswalk, position: p, confidence: 1))
                 }
             }

@@ -4,6 +4,11 @@ import simd
 /// Finds zebra crossings from the stripes on the ground: it looks along lines on the
 /// floor in front of the wearer (known through ARKit and the LiDAR floor height) and
 /// checks the camera image for a regular bright-dark-bright pattern.
+///
+/// Two checks keep out look-alikes such as striped papers on a table: within LiDAR range,
+/// every sample must really be the floor (the measured depth matches where the floor
+/// should be), and the pattern must be seen along at least two neighbouring lines, so it
+/// is wide like a real crossing.
 enum CrosswalkDetector {
     private static let nearest: Float = 1.5
     private static let farthest: Float = 9
@@ -12,9 +17,13 @@ enum CrosswalkDetector {
     private static let runLength: ClosedRange<Float> = 0.3...1.2
     private static let minStripes = 3
     private static let minContrast: Float = 40
+    /// Beyond this, LiDAR depth is not trusted and the floor check is skipped.
+    private static let lidarRange: Float = 5
+    /// Neighbouring lines (5 degrees apart) that must show the pattern at the same spot.
+    private static let minLines = 2
 
     /// Ground positions of likely crossings in this frame. Run off the main thread.
-    static func detect(_ image: CVPixelBuffer, camera: ARCamera, floorY: Float) -> [simd_float3] {
+    static func detect(_ image: CVPixelBuffer, camera: ARCamera, floorY: Float, depthMap: CVPixelBuffer?) -> [simd_float3] {
         guard CVPixelBufferGetPlaneCount(image) >= 1 else { return [] }
         CVPixelBufferLockBaseAddress(image, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
@@ -33,12 +42,35 @@ enum CrosswalkDetector {
         let view = t.inverse
         let resolution = camera.imageResolution
 
+        // Depth map, to check that a sample is really the floor.
+        if let depthMap { CVPixelBufferLockBaseAddress(depthMap, .readOnly) }
+        defer { if let depthMap { CVPixelBufferUnlockBaseAddress(depthMap, .readOnly) } }
+        let depthBase = depthMap.flatMap { CVPixelBufferGetBaseAddress($0) }
+        let depthWidth = depthMap.map { CVPixelBufferGetWidth($0) } ?? 0
+        let depthHeight = depthMap.map { CVPixelBufferGetHeight($0) } ?? 0
+        let depthRowBytes = depthMap.map { CVPixelBufferGetBytesPerRow($0) } ?? 0
+
+        func measuredDepth(_ normalized: CGPoint) -> Float? {
+            guard let depthBase, depthWidth > 0, depthHeight > 0 else { return nil }
+            let x = min(depthWidth - 1, max(0, Int(normalized.x * CGFloat(depthWidth))))
+            let y = min(depthHeight - 1, max(0, Int(normalized.y * CGFloat(depthHeight))))
+            let d = depthBase.advanced(by: y * depthRowBytes).assumingMemoryBound(to: Float32.self)[x]
+            return d.isFinite && d > 0.1 ? d : nil
+        }
+
         func brightness(at p: simd_float3) -> Float? {
             let inCamera = view * simd_float4(p, 1)
             guard inCamera.z < -0.2 else { return nil } // behind the camera
             let px = camera.projectPoint(p, orientation: .landscapeRight, viewportSize: resolution)
             let x = Int(px.x), y = Int(px.y)
             guard x >= 1, y >= 1, x < width - 1, y < height - 1 else { return nil }
+            // Something in front of the floor here (a table, a person): not a floor sample.
+            let expected = -inCamera.z
+            if expected < lidarRange,
+               let measured = measuredDepth(CGPoint(x: px.x / resolution.width, y: px.y / resolution.height)),
+               abs(measured - expected) > max(0.15, expected * 0.06) {
+                return nil
+            }
             var sum = 0
             for dy in -1...1 {
                 let row = luma.advanced(by: (y + dy) * rowBytes)
@@ -59,7 +91,7 @@ enum CrosswalkDetector {
                 found.append(origin + direction * middle)
             }
         }
-        return merge(found)
+        return merge(found).filter { $0.count >= minLines }.map { $0.centre }
     }
 
     /// Distance along the line to the middle of a run of at least `minStripes` regular
@@ -112,7 +144,8 @@ enum CrosswalkDetector {
         return nearest + Float(first + last) / 2 * sampleStep
     }
 
-    private static func merge(_ points: [simd_float3]) -> [simd_float3] {
+    /// Groups hits less than a metre apart; returns each group's centre and size.
+    private static func merge(_ points: [simd_float3]) -> [(centre: simd_float3, count: Int)] {
         var groups: [[simd_float3]] = []
         for p in points {
             if let i = groups.firstIndex(where: { Geometry.horizontalDistance($0[0], p) < 1.0 }) {
@@ -121,6 +154,6 @@ enum CrosswalkDetector {
                 groups.append([p])
             }
         }
-        return groups.map { g in g.reduce(simd_float3(), +) / Float(g.count) }
+        return groups.map { g in (g.reduce(simd_float3(), +) / Float(g.count), g.count) }
     }
 }

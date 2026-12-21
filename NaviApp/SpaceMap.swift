@@ -42,7 +42,8 @@ final class SpaceMap {
     private var lastRun: TimeInterval = 0
 
     /// Call for every AR frame on the main thread.
-    func process(_ frame: ARFrame) {
+    /// `floorHint`: the height of a floor plane ARKit has recognized, which beats our own estimate.
+    func process(_ frame: ARFrame, floorHint: Float?) {
         let now = frame.timestamp
         guard !busy, now - lastRun >= 0.2, case .normal = frame.camera.trackingState,
               let depth = frame.sceneDepth ?? frame.smoothedSceneDepth else { return }
@@ -52,7 +53,8 @@ final class SpaceMap {
         let confidence = depth.confidenceMap
         let camera = frame.camera
         queue.async { [weak self] in
-            let floor = self?.integrate(depthMap: depthMap, confidence: confidence, camera: camera, now: now)
+            let floor = self?.integrate(depthMap: depthMap, confidence: confidence, camera: camera,
+                                        floorHint: floorHint, now: now)
             DispatchQueue.main.async {
                 self?.busy = false
                 if let floor { self?.floorHeight = floor }
@@ -85,21 +87,20 @@ final class SpaceMap {
 
     /// Adds one depth frame to the map and returns the current floor height.
     @discardableResult
-    private func integrate(depthMap: CVPixelBuffer, confidence: CVPixelBuffer?, camera: ARCamera, now: TimeInterval) -> Float? {
+    private func integrate(depthMap: CVPixelBuffer, confidence: CVPixelBuffer?, camera: ARCamera,
+                           floorHint: Float?, now: TimeInterval) -> Float? {
         let cameraPosition = camera.transform.position
         var points: [simd_float3] = []
         Geometry.forEachDepth(depthMap, confidence: confidence, step: 4, range: 0.2...5) { p, d in
             points.append(Geometry.worldPoint(p, depth: d, camera: camera))
         }
 
-        // Floor: the low end of points well below the phone, smoothed over time.
-        let low = points.map(\.y).filter { $0 < cameraPosition.y - 0.7 }.sorted()
-        if low.count > 30 {
-            let candidate = low[low.count / 10]
-            let drop = cameraPosition.y - candidate
-            if drop > 0.8, drop < 1.9 {
-                floorY = floorY.map { $0 * 0.8 + candidate * 0.2 } ?? candidate
-            }
+        // Floor: ARKit's floor plane if it has one, else the most common height well
+        // below the phone, smoothed over time.
+        if let floorHint {
+            floorY = floorHint
+        } else if let candidate = Self.estimateFloor(points, cameraY: cameraPosition.y) {
+            floorY = floorY.map { $0 * 0.8 + candidate * 0.2 } ?? candidate
         }
         guard let floorY else { return nil }
         let headTop = cameraPosition.y + aboveHead
@@ -125,6 +126,20 @@ final class SpaceMap {
             cells = cells.filter { now - $0.value.updated < maxAge }
         }
         return floorY
+    }
+
+    /// The densest 5 cm height band among points 0.6 to 2 m below the phone. The densest,
+    /// not the lowest, so a few points down a stairwell or past an edge do not count as floor.
+    static func estimateFloor(_ points: [simd_float3], cameraY: Float) -> Float? {
+        let low = points.map(\.y).filter { $0 < cameraY - 0.6 && $0 > cameraY - 2.0 }
+        guard low.count > 30 else { return nil }
+        var bins: [Int: Int] = [:]
+        for y in low { bins[Int((y / 0.05).rounded(.down)), default: 0] += 1 }
+        guard let best = bins.max(by: { $0.value < $1.value }), best.value >= 15 else { return nil }
+        let lower = Float(best.key - 1) * 0.05
+        let upper = Float(best.key + 2) * 0.05
+        let band = low.filter { $0 >= lower && $0 < upper }
+        return band.reduce(0, +) / Float(band.count)
     }
 
     private func isOccupied(_ p: simd_float3) -> Bool {

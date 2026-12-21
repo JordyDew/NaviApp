@@ -290,7 +290,7 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         latestTime = now
         if searchStart == nil { searchStart = now }
 
-        space.process(frame)
+        space.process(frame, floorHint: floorPlaneHeight(frame))
         if naviMode || phase == .watching || headWarnings {
             obstacles.process(frame, floorY: space.floorHeight, options: obstacleOptions)
         }
@@ -328,6 +328,17 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         case .panel: updatePanel(frame, now: now)
         case .idle, .watching, .reading: break
         }
+    }
+
+    /// Height of the floor plane ARKit has recognized under the wearer, if any.
+    func floorPlaneHeight(_ frame: ARFrame) -> Float? {
+        let cameraY = frame.camera.transform.position.y
+        return frame.anchors
+            .compactMap { $0 as? ARPlaneAnchor }
+            .filter { $0.classification == .floor }
+            .map { $0.transform.position.y }
+            .filter { cameraY - $0 > 0.6 && cameraY - $0 < 2.0 }
+            .max()
     }
 
     func session(_ session: ARSession, didFailWithError error: Error) {

@@ -86,8 +86,8 @@ final class ObstacleWatcher {
             if enabled, let finding = found[alert] {
                 state.hits += 1
                 state.misses = 0
-                // Two readings in a row before warning, to skip single noisy frames.
-                if state.hits >= 2 {
+                // Readings in a row before warning, to skip noisy frames; an edge needs three.
+                if state.hits >= (alert == .drop ? 3 : 2) {
                     if state.distance == nil {
                         haptic.impactOccurred()
                         state.nextSoundAt = now
@@ -152,6 +152,7 @@ final class ObstacleWatcher {
         var nearHit: Finding?
         var dropHit: Finding?
         var dropCount = 0
+        var floorBeforeDrop: [Float] = []
 
         Geometry.forEachDepth(depthMap, confidence: confidence, step: 3, range: 0.1...5) { p, d in
             let v = Geometry.worldPoint(p, depth: d, camera: camera) - origin
@@ -173,9 +174,13 @@ final class ObstacleWatcher {
                ahead < (nearHit?.distance ?? .infinity) {
                 nearHit = Finding(distance: ahead, angle: angle)
             }
-            if options.drop, floorRelative != nil, ahead <= limits.drop, v.y < dropBelow {
-                dropCount += 1
-                if ahead < (dropHit?.distance ?? .infinity) { dropHit = Finding(distance: ahead, angle: angle) }
+            if options.drop, let floorRelative, ahead <= limits.drop {
+                if v.y < dropBelow {
+                    dropCount += 1
+                    if ahead < (dropHit?.distance ?? .infinity) { dropHit = Finding(distance: ahead, angle: angle) }
+                } else if abs(v.y - floorRelative) < 0.1 {
+                    floorBeforeDrop.append(ahead)
+                }
             }
         }
 
@@ -190,7 +195,11 @@ final class ObstacleWatcher {
             }
         }
         if let nearHit { result[.near] = nearHit }
-        if let dropHit, dropCount >= 6 { result[.drop] = dropHit }
+        // A real edge: enough points below the floor, and floor seen between you and them.
+        // Without floor in front, it is more likely a wrong floor height than an edge.
+        if let dropHit, dropCount >= 6, floorBeforeDrop.filter({ $0 < dropHit.distance }).count >= 5 {
+            result[.drop] = dropHit
+        }
         return result
     }
 }
