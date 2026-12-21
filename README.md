@@ -32,6 +32,8 @@ Navi luistert alleen zolang de app open staat. Camera, LiDAR en microfoon samen 
 
 ## Instellingen
 
+Bovenaan de instellingen staat "Rondleiding starten": een uitleg in tien stappen, met knoppen om de geluiden, links en rechts, en voorbeeldzinnen te horen, en om meteen een spraakopdracht te proberen.
+
 Alles hierboven is in te stellen in Instellingen, onderaan het hoofdscherm: het wekwoord, wat Navi uit zichzelf meldt, de afstanden, de geluiden en de richting, een kort woord bij het geluid, een eigen stem of de stem van VoiceOver, de spreeksnelheid, de spaarstand en de batterijwaarschuwing, beschrijven via Claude met je sleutel, en het bewaren van foute meldingen.
 
 ## Hoe het werkt
@@ -135,6 +137,7 @@ Het model herkent de 601 klassen van Open Images V7, dus veel objecten zijn al b
 - `VoiceCommands.swift`: luisteren naar "Navi ..." zonder Siri.
 - `Earcons.swift`: de geluiden per soort, links of rechts.
 - `NaviSettings.swift` en `SettingsView.swift`: de instellingen.
+- `TutorialView.swift`: de rondleiding.
 - `SceneDescriber.swift`: beschrijven via Claude.
 - `IncidentLog.swift`: foute meldingen.
 - `Speaker.swift`: spraak. Als VoiceOver aan staat, gebruikt de app de stem en snelheid van VoiceOver.

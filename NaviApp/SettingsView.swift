@@ -17,6 +17,10 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section("Uitleg") {
+                NavigationLink("Rondleiding starten") { TutorialView() }
+            }
+
             Section("Navi") {
                 Toggle("Altijd luisteren naar het wekwoord. Kan VoiceOver onhoorbaar maken", isOn: $settings.listenForWakeWord)
                     .onChange(of: settings.listenForWakeWord) { _ in guide.listeningSettingChanged() }

@@ -374,6 +374,16 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         speaker.say(text, interrupt: interrupt)
     }
 
+    /// Example sentence for the tutorial: spoken in Navi's voice, not logged or shown.
+    func demoSay(_ text: String) {
+        speaker.say(text, interrupt: true)
+    }
+
+    /// Example sound for the tutorial. `pan`: -1 left ... 1 right.
+    func demoSound(_ earcon: Earcon, pan: Float = 0) {
+        earcons.play(earcon, pan: pan)
+    }
+
     /// Speaks a guidance update; the status line shows it too, without VoiceOver re-reading it.
     func say(_ text: String, interrupt: Bool) {
         incidents.record(text)
