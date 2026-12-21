@@ -65,6 +65,13 @@ Het model herkent de 601 klassen van Open Images V7, dus veel objecten zijn al b
 
 Het Xcode-project wordt gemaakt met XcodeGen uit `project.yml`. Het model wordt in de GitHub-build gedownload en omgezet; het staat niet in de repository.
 
+## Plannen voor later
+
+- Meta-bril (Ray-Ban Meta en verwanten) koppelen via de Wearables Device Access Toolkit. De bril heeft geen LiDAR, dus afstanden worden een schatting uit het beeld, en links en rechts moeten uitgaan van je hoofd in plaats van je borst.
+- Een eigen toestelletje, met een ultrasone sensor zoals bij parkeersensoren. Die ziet glas wel, wat LiDAR vaak niet doet.
+- Meer objecten: tekst op bordjes lezen (perrons, toiletten), het einde van een wachtrij, een plek onthouden en ernaar terugkeren, liftknoppen, ticket- en pinautomaten.
+- Trappen en roltrappen pas na veel testen, en voorzichtig verwoord ("mogelijk een trap").
+
 ## Licentie
 
 Het herkenningsmodel komt van Ultralytics (YOLOv8, getraind op Open Images V7) en valt onder de AGPL-3.0-licentie.
