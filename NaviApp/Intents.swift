@@ -10,6 +10,9 @@ extension ObjectKind: AppEnum {
         .door: DisplayRepresentation(title: "deur", synonyms: ["een deur", "de deur", "uitgang"]),
         .seat: DisplayRepresentation(title: "zitplaats", synonyms: ["een zitplaats", "stoel", "een stoel", "bank", "plaats"]),
         .trashBin: DisplayRepresentation(title: "vuilbak", synonyms: ["een vuilbak", "vuilnisbak", "afvalbak", "prullenbak"]),
+        .stairs: DisplayRepresentation(title: "trap", synonyms: ["een trap", "de trap", "trappen"]),
+        .escalator: DisplayRepresentation(title: "roltrap", synonyms: ["een roltrap", "de roltrap"]),
+        .crosswalk: DisplayRepresentation(title: "zebrapad", synonyms: ["een zebrapad", "het zebrapad", "oversteekplaats"]),
     ]
 }
 
@@ -71,6 +74,28 @@ struct ToggleWatchIntent: AppIntent {
     }
 }
 
+struct ReadSignIntent: AppIntent {
+    static var title: LocalizedStringResource = "Lees bordje"
+    static var openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        Guide.shared.readSigns()
+        return .result()
+    }
+}
+
+struct DetourIntent: AppIntent {
+    static var title: LocalizedStringResource = "Zoek een omweg"
+    static var openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        Guide.shared.findDetour()
+        return .result()
+    }
+}
+
 struct NaviShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -95,6 +120,18 @@ struct NaviShortcuts: AppShortcutsProvider {
             phrases: ["Waar is het in \(.applicationName)", "\(.applicationName) waar is het"],
             shortTitle: "Waar is het",
             systemImageName: "location"
+        )
+        AppShortcut(
+            intent: ReadSignIntent(),
+            phrases: ["\(.applicationName) lees bordje", "\(.applicationName) lees", "Lees bordje met \(.applicationName)"],
+            shortTitle: "Lees bordje",
+            systemImageName: "text.viewfinder"
+        )
+        AppShortcut(
+            intent: DetourIntent(),
+            phrases: ["\(.applicationName) omweg", "Omweg met \(.applicationName)"],
+            shortTitle: "Omweg",
+            systemImageName: "arrow.triangle.turn.up.right.diamond"
         )
         AppShortcut(
             intent: ToggleWatchIntent(),

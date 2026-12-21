@@ -4,6 +4,7 @@ struct ContentView: View {
     @ObservedObject private var guide = Guide.shared
 
     var body: some View {
+        ScrollView {
         VStack(spacing: 16) {
             Text(guide.status)
                 .font(.title2)
@@ -21,6 +22,11 @@ struct ContentView: View {
                     .disabled(guide.phase != .guiding)
             }
 
+            HStack(spacing: 16) {
+                bigButton("Lees bordje") { guide.readSigns() }
+                bigButton("Omweg") { guide.findDetour() }
+            }
+
             bigButton(guide.watchMode ? "Obstakelwacht uit" : "Obstakelwacht aan") { guide.toggleWatchMode() }
 
             bigButton("Stop", role: .destructive) { guide.stop() }
@@ -29,6 +35,7 @@ struct ContentView: View {
             Toggle("Waarschuw ook tijdens zoeken voor obstakels op hoofdhoogte", isOn: $guide.headWarnings)
         }
         .padding()
+        }
     }
 
     private func bigButton(_ title: String, role: ButtonRole? = nil, action: @escaping () -> Void) -> some View {

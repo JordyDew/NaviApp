@@ -10,9 +10,17 @@ struct Candidate {
     var hits: Int
     var occupiedScore: Float
     var lastSeen: TimeInterval
+    /// Height above the floor, summed over sightings (stairs: up or down).
+    var heightSum: Float = 0
+    var heightCount: Float = 0
+    /// Smoothed step motion (escalators), positive = away from the wearer.
+    var motion: Float = 0
+    var motionCount = 0
 
     var confirmed: Bool { hits >= 2 }
     var occupied: Bool { occupiedScore > 0.5 }
+    var meanHeight: Float? { heightCount > 0 ? heightSum / heightCount : nil }
+    var moving: Bool { motionCount >= 3 && abs(motion) > 0.01 }
 }
 
 /// A sighting from one camera frame, before it is placed in the world.
@@ -23,6 +31,7 @@ private struct Sighting {
     }
     let place: Place
     let occupied: Bool
+    var motion: Float? = nil
 }
 
 /// Finds an object with the camera and guides the wearer to it by speech.
@@ -31,7 +40,18 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
     static let shared = Guide()
 
     /// `watching`: the camera runs only for head-height obstacle warnings.
-    enum Phase { case idle, watching, searching, guiding }
+    /// `reading`: started from idle only to read a sign. `detour`: walking around an obstacle.
+    enum Phase { case idle, watching, searching, guiding, reading, detour }
+
+    /// A walk around an obstacle, in one or more legs.
+    private struct Detour {
+        var heading: simd_float3       // the direction the wearer wants to go
+        var previous: Phase            // what to return to afterwards
+        var waypoint: simd_float3?     // nil while planning
+        var requestedAt: TimeInterval?
+        var legs = 0
+        var planning = false
+    }
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var status = "Klaar. Kies wat je zoekt."
@@ -47,7 +67,6 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
     private let detectionInterval: TimeInterval = 0.25
     private let searchTimeout: TimeInterval = 25
     private let gatherTime: TimeInterval = 0.75
-    private let arrivalDistance: Float = 0.9
     private let arrivalAngle: Float = 35
     private let maxRange: Float = 15
 
@@ -56,6 +75,15 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
     private let detector = Detector()
     private let detectQueue = DispatchQueue(label: "naviapp.detect", qos: .userInitiated)
     private let obstacles = HeadObstacleWatcher()
+    private let space = SpaceMap()
+    private let readQueue = DispatchQueue(label: "naviapp.read", qos: .userInitiated)
+
+    private var detour: Detour?
+    private var readRequestedAt: TimeInterval?
+    private var readRequested = false
+    private var reading = false
+    /// Guidance stays quiet until then, so a sign being read out is not cut off.
+    private var quietUntil: TimeInterval = 0
 
     private var candidates: [Candidate] = []
     private var targetID: UUID?
@@ -67,6 +95,8 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
     private var lastDetection: TimeInterval = 0
     private var latestCamera: ARCamera?
     private var latestTime: TimeInterval = 0
+    /// The previous detection frame, to measure escalator motion.
+    private var previousPixels: CVPixelBuffer?
 
     // Guidance speech state
     private var stableBucket = 0
@@ -95,6 +125,7 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         }
         if phase == .idle { runSession() }
         kind = newKind
+        detour = nil
         candidates = []
         targetID = nil
         skipped = []
@@ -121,7 +152,7 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
     func repeatStatus() {
         if phase == .guiding, let target = currentTarget, let camera = latestCamera {
             let r = Geometry.relative(target.position, from: camera.transform)
-            say("\(kind.capitalized), \(Phrases.distance(r.distance)), \(Phrases.direction(r.angle)).", interrupt: true)
+            say("\(capitalizedFirst(describe(target))), \(Phrases.distance(r.distance)), \(Phrases.direction(r.angle)).", interrupt: true)
             lastSpokenDistance = r.distance
             lastSpokenAt = latestTime
         } else {
@@ -131,9 +162,9 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
 
     /// Stops a search; with the obstacle watch on and no search running, stops the watch.
     func stop() {
-        if watchMode, phase == .searching || phase == .guiding {
+        if watchMode, phase != .idle, phase != .watching {
             finish()
-            announce("Zoeken gestopt. Obstakelwacht blijft aan.", interrupt: true)
+            announce("Gestopt. Obstakelwacht blijft aan.", interrupt: true)
         } else {
             watchMode = false
             finish()
@@ -163,6 +194,48 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
 
     func toggleWatchMode() { setWatchMode(!watchMode) }
 
+    /// Reads the signs in view, biggest first, with where they are.
+    func readSigns() {
+        guard ARWorldTrackingConfiguration.isSupported else {
+            announce("Dit toestel ondersteunt geen ARKit.", interrupt: true)
+            return
+        }
+        if phase == .idle {
+            runSession()
+            phase = .reading
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
+        readRequested = true
+        readRequestedAt = nil
+        announce("Ik lees.", interrupt: true)
+    }
+
+    /// Finds a free way around what is in front, towards the object being guided to
+    /// or else straight ahead, and guides along it.
+    func findDetour() {
+        guard ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) else {
+            announce("Een omweg zoeken heeft een iPhone met LiDAR nodig.", interrupt: true)
+            return
+        }
+        if phase == .detour, let current = detour {
+            // Asked again mid-detour: plan afresh from here.
+            detour = Detour(heading: current.heading, previous: current.previous)
+            detour?.requestedAt = latestTime
+            return
+        }
+        var previous = phase
+        if phase == .idle {
+            runSession()
+            previous = .idle
+            UIApplication.shared.isIdleTimerDisabled = true
+            announce("Even kijken. Blijf staan en kijk rustig rond.", interrupt: true)
+        } else {
+            announce("Even kijken.", interrupt: true)
+        }
+        detour = Detour(heading: simd_float3(0, 0, 0), previous: previous)
+        phase = .detour
+    }
+
     // MARK: - Session
 
     private func runSession() {
@@ -177,18 +250,23 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
             configuration.frameSemantics.insert(.sceneDepth)
         }
         obstacles.reset()
+        space.reset()
         session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
     }
 
     /// Ends a search. The session keeps running in watch mode.
     private func finish() {
         targetID = nil
+        detour = nil
+        readRequested = false
+        previousPixels = nil
         if watchMode {
             phase = .watching
             return
         }
         session.pause()
         obstacles.reset()
+        space.reset()
         phase = .idle
         UIApplication.shared.isIdleTimerDisabled = false
     }
@@ -203,17 +281,28 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         if phase == .watching || headWarnings {
             obstacles.process(frame)
         }
+        space.process(frame)
 
         let tracking = checkTracking(frame.camera, now: now)
-        let looking = phase == .searching || phase == .guiding
+        let objectPhase = phase == .detour ? (detour?.previous ?? .idle) : phase
+        let looking = objectPhase == .searching || objectPhase == .guiding
         if looking, tracking, !detecting, now - lastDetection >= detectionInterval {
             startDetection(frame, now: now)
+        }
+
+        if readRequested, !reading {
+            if readRequestedAt == nil { readRequestedAt = now }
+            // Text needs no tracking, but give the camera a moment to expose.
+            if let asked = readRequestedAt, now - asked >= 0.5 {
+                startReading(frame)
+            }
         }
 
         switch phase {
         case .searching: evaluateSearch(now: now)
         case .guiding: updateGuidance(camera: frame.camera, now: now)
-        case .idle, .watching: break
+        case .detour: updateDetour(camera: frame.camera, now: now, tracking: tracking)
+        case .idle, .watching, .reading: break
         }
     }
 
@@ -231,7 +320,7 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
             return true
         }
         if limitedSince == nil { limitedSince = now }
-        if phase == .guiding, !warnedTracking, let since = limitedSince, now - since > 2 {
+        if phase == .guiding || phase == .detour, !warnedTracking, let since = limitedSince, now - since > 2 {
             say("Positie onzeker. Beweeg rustig of draai even rond.", interrupt: true)
             warnedTracking = true
         }
@@ -251,23 +340,39 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         let confidenceMap = depth?.confidenceMap
         let camera = frame.camera
         let kind = self.kind
+        let floorY = space.floorHeight
+        let previous = kind.measuresMotion ? previousPixels : nil
+        previousPixels = kind.measuresMotion ? pixels : nil
 
         detectQueue.async { [weak self] in
-            let detections = detector.detect(pixels)
-            let people = detections
-                .filter { ObjectKind.personLabels.contains($0.label) && $0.confidence >= 0.4 }
-                .map(\.box)
-
             var sightings: [Sighting] = []
-            for d in detections where kind.labels.contains(d.label) && d.confidence >= kind.minConfidence {
-                let native = Geometry.nativeRect(fromUpright: d.box)
-                let center = CGPoint(x: native.midX, y: native.midY)
-                let occupied = kind == .seat && people.contains { Geometry.coverage(of: d.box, by: $0) > 0.3 }
-                if let depthMap, let z = Geometry.sampleDepth(depthMap, confidence: confidenceMap, in: native) {
-                    sightings.append(Sighting(place: .point(Geometry.worldPoint(center, depth: z, camera: camera)), occupied: occupied))
-                } else {
-                    let ray = Geometry.ray(center, camera: camera)
-                    sightings.append(Sighting(place: .ray(origin: ray.origin, direction: ray.direction), occupied: occupied))
+
+            if kind == .crosswalk {
+                if let floorY {
+                    sightings = CrosswalkDetector.detect(pixels, camera: camera, floorY: floorY)
+                        .map { Sighting(place: .point($0), occupied: false) }
+                }
+            } else {
+                let detections = detector.detect(pixels)
+                let people = detections
+                    .filter { ObjectKind.personLabels.contains($0.label) && $0.confidence >= 0.4 }
+                    .map(\.box)
+
+                for d in detections where kind.labels.contains(d.label) && d.confidence >= kind.minConfidence {
+                    let native = Geometry.nativeRect(fromUpright: d.box)
+                    let center = CGPoint(x: native.midX, y: native.midY)
+                    let occupied = kind == .seat && people.contains { Geometry.coverage(of: d.box, by: $0) > 0.3 }
+                    var sighting: Sighting
+                    if let depthMap, let z = Geometry.sampleDepth(depthMap, confidence: confidenceMap, in: native) {
+                        sighting = Sighting(place: .point(Geometry.worldPoint(center, depth: z, camera: camera)), occupied: occupied)
+                    } else {
+                        let ray = Geometry.ray(center, camera: camera)
+                        sighting = Sighting(place: .ray(origin: ray.origin, direction: ray.direction), occupied: occupied)
+                    }
+                    if let previous {
+                        sighting.motion = StepMotion.verticalMotion(previous: previous, current: pixels, uprightBox: d.box)
+                    }
+                    sightings.append(sighting)
                 }
             }
 
@@ -295,6 +400,7 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
 
     private func ingest(_ sightings: [Sighting], now: TimeInterval) {
         let cameraPosition = latestCamera.map { simd_float3($0.transform.columns.3.x, $0.transform.columns.3.y, $0.transform.columns.3.z) }
+        let floorY = space.floorHeight
         for sighting in sightings {
             guard let p = resolve(sighting.place) else { continue }
             if let cameraPosition, Geometry.horizontalDistance(p, cameraPosition) > maxRange { continue }
@@ -311,17 +417,70 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
                 c.hits += 1
                 c.occupiedScore = c.occupiedScore * 0.6 + (sighting.occupied ? 0.4 : 0)
                 c.lastSeen = now
+                record(sighting, at: p, floorY: floorY, in: &c)
                 candidates[i] = c
             } else {
-                candidates.append(Candidate(position: p, hits: 1, occupiedScore: sighting.occupied ? 1 : 0, lastSeen: now))
+                var c = Candidate(position: p, hits: 1, occupiedScore: sighting.occupied ? 1 : 0, lastSeen: now)
+                record(sighting, at: p, floorY: floorY, in: &c)
+                candidates.append(c)
             }
+        }
+    }
+
+    private func record(_ sighting: Sighting, at p: simd_float3, floorY: Float?, in c: inout Candidate) {
+        if let floorY {
+            c.heightSum += p.y - floorY
+            c.heightCount += 1
+        }
+        if let motion = sighting.motion {
+            c.motion = c.motionCount == 0 ? motion : c.motion * 0.7 + motion * 0.3
+            c.motionCount += 1
         }
     }
 
     // MARK: - Search
 
     private var available: [Candidate] {
-        candidates.filter { $0.confirmed && !$0.occupied && !skipped.contains($0.id) }
+        candidates.filter { c in
+            guard c.confirmed, !c.occupied, !skipped.contains(c.id) else { return false }
+            switch kind {
+            case .escalator: return c.moving
+            case .stairs: return !c.moving
+            default: return true
+            }
+        }
+    }
+
+    /// "trap naar beneden", "roltrap naar boven, beweegt van je weg", or just "deur".
+    private func describe(_ c: Candidate) -> String {
+        var text = kind.singular
+        if kind == .stairs || kind == .escalator, let h = c.meanHeight {
+            if h > 0.15 { text += " naar boven" } else if h < -0.15 { text += " naar beneden" }
+        }
+        if kind == .escalator {
+            text += c.motion > 0 ? ", beweegt van je weg" : ", komt naar je toe"
+        }
+        return text
+    }
+
+    private func capitalizedFirst(_ s: String) -> String {
+        s.prefix(1).uppercased() + s.dropFirst()
+    }
+
+    private func arrivalMessage(_ c: Candidate) -> String {
+        switch kind {
+        case .stairs:
+            if let h = c.meanHeight, h < -0.15 {
+                return "Opgelet: trap naar beneden, ongeveer 1 meter voor je. Zoek de eerste trede met je stok."
+            }
+            return "\(capitalizedFirst(describe(c))), ongeveer 1 meter voor je. Zoek de eerste trede met je stok."
+        case .escalator:
+            return "\(capitalizedFirst(describe(c))), ongeveer 1 meter voor je. Zoek de leuning."
+        case .crosswalk:
+            return "Zebrapad ongeveer 1 meter voor je. Luister zelf naar het verkeer."
+        default:
+            return "\(kind.capitalized) recht voor je, op armlengte."
+        }
     }
 
     private var currentTarget: Candidate? {
@@ -367,9 +526,9 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         if let announcePrefix {
             text = "\(announcePrefix), \(where_)."
         } else if ranked.count == 1 {
-            text = "\(kind.capitalized) gevonden, \(where_)."
+            text = "\(capitalizedFirst(describe(target))) gevonden, \(where_)."
         } else {
-            text = "\(ranked.count) \(kind.plural) gevonden. Dichtstbijzijnde \(where_)."
+            text = "\(ranked.count) \(kind.plural) gevonden. Dichtstbijzijnde: \(describe(target)), \(where_)."
         }
         if kind == .seat, announcePrefix == nil {
             let occupied = candidates.filter { $0.confirmed && $0.occupied }.count
@@ -404,12 +563,19 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         }
 
         let r = Geometry.relative(target.position, from: camera.transform)
-        if r.distance < arrivalDistance, abs(r.angle) < arrivalAngle {
+        if r.distance < kind.arrivalDistance, abs(r.angle) < arrivalAngle {
+            let message = arrivalMessage(target)
             finish()
-            announce("\(kind.capitalized) recht voor je, op armlengte.", interrupt: true)
+            announce(message, interrupt: true)
             return
         }
+        speakGuidance(r, now: now)
+    }
 
+    /// Says distance and direction when the direction changes, the distance has changed
+    /// by a step, or it has been quiet for a while.
+    private func speakGuidance(_ r: (distance: Float, angle: Float), now: TimeInterval) {
+        guard now >= quietUntil else { return }
         let bucket = Phrases.bucket(r.angle)
         if bucket != pendingBucket {
             pendingBucket = bucket
@@ -427,6 +593,159 @@ final class Guide: NSObject, ObservableObject, ARSessionDelegate {
         lastSpokenDistance = r.distance
         lastSpokenAt = now
         say("\(Phrases.distance(r.distance)), \(Phrases.direction(r.angle)).", interrupt: turned)
+    }
+
+    private func resetGuidanceSpeech(angle: Float, distance: Float) {
+        let bucket = Phrases.bucket(angle)
+        stableBucket = bucket
+        pendingBucket = bucket
+        pendingSince = latestTime
+        lastSpokenDistance = distance
+        lastSpokenAt = latestTime
+    }
+
+    // MARK: - Detour
+
+    private func cameraHeading(_ camera: ARCamera) -> simd_float3 {
+        let c = camera.transform.columns.2
+        let forward = simd_float3(-c.x, 0, -c.z)
+        return simd_length(forward) > 0.1 ? simd_normalize(forward) : simd_float3(0, 0, -1)
+    }
+
+    private func updateDetour(camera: ARCamera, now: TimeInterval, tracking: Bool) {
+        guard var current = detour else { return }
+        let position = simd_float3(camera.transform.columns.3.x, camera.transform.columns.3.y, camera.transform.columns.3.z)
+
+        guard let waypoint = current.waypoint else {
+            // Planning: wait for tracking and, from idle, for the map to fill.
+            if current.requestedAt == nil { current.requestedAt = now }
+            let wait: TimeInterval = current.previous == .idle && current.legs == 0 ? 1.5 : 0.3
+            guard tracking, !current.planning, let asked = current.requestedAt, now - asked >= wait else {
+                detour = current
+                return
+            }
+            if simd_length(current.heading) < 0.5 {
+                if current.previous == .guiding, let target = currentTarget {
+                    let v = target.position - position
+                    current.heading = simd_length(simd_float2(v.x, v.z)) > 0.1 ? simd_normalize(simd_float3(v.x, 0, v.z)) : cameraHeading(camera)
+                } else {
+                    current.heading = cameraHeading(camera)
+                }
+            }
+            current.planning = true
+            detour = current
+            let heading = current.heading
+            space.plan(from: position, heading: heading) { [weak self] plan in
+                self?.handle(plan)
+            }
+            return
+        }
+
+        let r = Geometry.relative(waypoint, from: camera.transform)
+        if r.distance < 0.4 {
+            // Leg done: look again from here.
+            current.waypoint = nil
+            current.requestedAt = now
+            detour = current
+            return
+        }
+        speakGuidance(r, now: now)
+    }
+
+    private func handle(_ plan: SpaceMap.Plan) {
+        guard phase == .detour, var current = detour, let camera = latestCamera else { return }
+        current.planning = false
+        let heading = current.heading
+        let position = simd_float3(camera.transform.columns.3.x, camera.transform.columns.3.y, camera.transform.columns.3.z)
+        let wanted = Geometry.relative(position + heading * 3, from: camera.transform)
+
+        switch plan {
+        case .clearAhead:
+            let lead = current.legs == 0 ? "De weg lijkt vrij" : "Omweg klaar"
+            endDetour(current, saying: "\(lead). Je richting is \(Phrases.direction(wanted.angle)).")
+        case .blocked:
+            let text = current.legs == 0
+                ? "Ik zie geen vrije doorgang. Kijk rustig rond en vraag het opnieuw."
+                : "Ik zie hier geen vrije doorgang meer. Kijk rustig rond en vraag het opnieuw."
+            endDetour(current, saying: text)
+        case .detour(_, let waypoint, let distance):
+            guard current.legs < 4 else {
+                endDetour(current, saying: "Ik vind geen goede omweg. Gebruik je stok en vraag het straks opnieuw.")
+                return
+            }
+            current.legs += 1
+            current.waypoint = waypoint
+            detour = current
+            let r = Geometry.relative(waypoint, from: camera.transform)
+            announce("Omweg: \(Phrases.direction(r.angle)), \(Phrases.distance(distance)).", interrupt: true)
+            resetGuidanceSpeech(angle: r.angle, distance: r.distance)
+        }
+    }
+
+    private func endDetour(_ current: Detour, saying text: String) {
+        detour = nil
+        switch current.previous {
+        case .guiding where currentTarget != nil:
+            phase = .guiding
+            if let target = currentTarget, let camera = latestCamera {
+                let r = Geometry.relative(target.position, from: camera.transform)
+                announce("\(text) \(capitalizedFirst(describe(target))), \(Phrases.distance(r.distance)), \(Phrases.direction(r.angle)).", interrupt: true)
+                resetGuidanceSpeech(angle: r.angle, distance: r.distance)
+                return
+            }
+        case .searching:
+            phase = .searching
+            searchStart = latestTime
+            firstConfirmedAt = nil
+        default:
+            finish()
+        }
+        announce(text, interrupt: true)
+    }
+
+    // MARK: - Signs
+
+    private func startReading(_ frame: ARFrame) {
+        reading = true
+        readRequested = false
+        let pixels = frame.capturedImage
+        let depth = frame.smoothedSceneDepth ?? frame.sceneDepth
+        let depthMap = depth?.depthMap
+        let confidence = depth?.confidenceMap
+        let camera = frame.camera
+
+        readQueue.async { [weak self] in
+            let signs = SignReader.read(pixels, depthMap: depthMap, confidence: confidence, camera: camera)
+            DispatchQueue.main.async {
+                self?.reading = false
+                self?.speak(signs, camera: camera)
+            }
+        }
+    }
+
+    private func speak(_ signs: [SignText], camera: ARCamera) {
+        let text: String
+        if signs.isEmpty {
+            text = "Ik zie geen tekst. Richt je borst naar het bordje en vraag het opnieuw."
+        } else {
+            text = signs.prefix(3).map { sign in
+                "Bordje \(place(of: sign, camera: camera)): \(String(sign.text.prefix(200)))."
+            }.joined(separator: " ")
+        }
+        announce(text, interrupt: true)
+        // Roughly how long that takes to say, so guidance does not cut it off.
+        quietUntil = latestTime + Double(text.count) * 0.07
+        if phase == .reading { finish() }
+    }
+
+    private func place(of sign: SignText, camera: ARCamera) -> String {
+        let height = sign.box.midY < 0.25 ? ", hoog" : ""
+        if let position = sign.position {
+            let r = Geometry.relative(position, from: camera.transform)
+            return "\(Phrases.distance(r.distance)), \(Phrases.direction(r.angle))\(height)"
+        }
+        let side = sign.box.midX < 0.35 ? "links" : sign.box.midX > 0.65 ? "rechts" : "voor je"
+        return "\(side)\(height)"
     }
 
     // MARK: - Speech

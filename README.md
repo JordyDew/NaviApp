@@ -1,6 +1,6 @@
 # NaviApp
 
-Een iPhone-app die blinde en slechtziende mensen naar een object begeleidt: een deur, een zitplaats of een vuilbak. De app herkent het object met de camera, bepaalt met LiDAR waar het in de ruimte staat, en zegt dan hoe ver het is en of het links of rechts ligt.
+Een iPhone-app die blinde en slechtziende mensen naar een object begeleidt: een deur, een zitplaats, een vuilbak, een trap, een roltrap of een zebrapad. De app herkent het object met de camera, bepaalt met LiDAR waar het in de ruimte staat, en zegt dan hoe ver het is en of het links of rechts ligt.
 
 De app vervangt de witte stok niet. De stok vangt obstakels op, de app helpt je enkel het doel te vinden. Gebruik ze niet om over te steken.
 
@@ -24,6 +24,26 @@ Zet de obstakelwacht aan met de knop of met "NaviApp obstakelwacht". Ze blijft d
 
 Dit is een hulpmiddel, geen garantie. Dunne takken en glas ziet de LiDAR niet altijd.
 
+## Trappen, roltrappen en zebrapaden
+
+Zoek ze zoals een deur: "NaviApp zoek een trap", "zoek een roltrap", "zoek een zebrapad".
+
+- **Trap:** de app zegt of de trap naar boven of naar beneden gaat, met de LiDAR. Bij een trap naar beneden stopt de begeleiding al op ongeveer 1 meter, met "Opgelet: trap naar beneden".
+- **Roltrap:** het model kent geen roltrappen; het ziet ze als trap. Bewegen de treden, dan is het een roltrap, en de app zegt of hij van je weg beweegt of naar je toe komt. Een roltrap die stilstaat, telt als trap. Of de richting juist is, moet nog op een echte roltrap getest worden.
+- **Zebrapad:** de app zoekt het patroon van witte strepen op de grond. Hij brengt je tot ongeveer 1 meter ervoor. Hij zegt nooit of oversteken veilig is: luister zelf naar het verkeer.
+
+Gebruik bij trappen en zebrapaden altijd je stok. De app vindt ze, maar kan zich vergissen.
+
+## Omweg rond een obstakel
+
+Staat er iets groots voor je, zeg dan "NaviApp omweg" of druk op Omweg. De app zoekt met de LiDAR aan welke kant er vrije ruimte is en zegt bijvoorbeeld "Omweg: iets naar links, 1,5 meter". Hij begeleidt je naar dat punt, kijkt opnieuw, en zegt "Omweg klaar" met je oude richting erbij. Was je onderweg naar een deur of zitplaats, dan gaat de begeleiding daarna gewoon verder.
+
+Ziet hij geen vrije doorgang, dan zegt hij dat. Kijk dan rustig rond, zodat hij meer van de vloer ziet, en vraag het opnieuw. Lage dingen, kleiner dan ongeveer 30 cm, laat hij aan je stok over. Trappen naar beneden en perronranden ziet hij niet betrouwbaar.
+
+## Bordjes lezen
+
+Zeg "NaviApp lees bordje" of druk op Lees bordje. De app leest de tekst in beeld voor, het grootste bordje eerst, met waar het hangt: "Bordje 4 meter, iets naar links, hoog: Perron 5 tot 8." Hij leest Nederlands, Frans, Engels en Duits. Pijlen op bordjes herkent hij nog niet.
+
 ## Draagwijze
 
 Draag de telefoon rechtop in een borsthouder, met de camera naar voren. Links en rechts gaan dan uit van de richting van je borst.
@@ -36,6 +56,8 @@ Zeg bijvoorbeeld:
 - "NaviApp zoek een zitplaats"
 - "NaviApp volgende"
 - "NaviApp waar is het"
+- "NaviApp lees bordje"
+- "NaviApp omweg"
 - "NaviApp obstakelwacht"
 - "NaviApp stop"
 
@@ -60,6 +82,10 @@ Het model herkent de 601 klassen van Open Images V7, dus veel objecten zijn al b
 - `Detector.swift`: het herkenningsmodel (Core ML via Vision).
 - `Geometry.swift`: van camerabeeld en diepte naar een punt in de ruimte, en de zinnen voor afstand en richting.
 - `HeadObstacleWatcher.swift`: obstakels op hoofdhoogte uit de LiDAR-diepte, met piepsignaal.
+- `CrosswalkDetector.swift`: zebrapaden herkennen aan de strepen op de grond.
+- `StepMotion.swift`: beweging van roltreden meten.
+- `SpaceMap.swift`: kaart van vloer en obstakels rond je, om een omweg te zoeken.
+- `SignReader.swift`: tekst op bordjes herkennen en groeperen.
 - `Speaker.swift`: spraak. Als VoiceOver aan staat, gebruikt de app de stem en snelheid van VoiceOver.
 - `Intents.swift`: Siri en Opdrachten.
 
@@ -69,8 +95,10 @@ Het Xcode-project wordt gemaakt met XcodeGen uit `project.yml`. Het model wordt 
 
 - Meta-bril (Ray-Ban Meta en verwanten) koppelen via de Wearables Device Access Toolkit. De bril heeft geen LiDAR, dus afstanden worden een schatting uit het beeld, en links en rechts moeten uitgaan van je hoofd in plaats van je borst.
 - Een eigen toestelletje, met een ultrasone sensor zoals bij parkeersensoren. Die ziet glas wel, wat LiDAR vaak niet doet.
-- Meer objecten: tekst op bordjes lezen (perrons, toiletten), het einde van een wachtrij, een plek onthouden en ernaar terugkeren, liftknoppen, ticket- en pinautomaten.
-- Trappen en roltrappen pas na veel testen, en voorzichtig verwoord ("mogelijk een trap").
+- Pijlen op bordjes herkennen, en een bordje met een bepaalde tekst zoeken ("breng me naar perron B5").
+- Meer objecten: het einde van een wachtrij, een plek onthouden en ernaar terugkeren, liftknoppen, ticket- en pinautomaten.
+- Waarschuwen voor een trede of rand naar beneden recht voor je, ook zonder te zoeken.
+- Bij een zebrapad waarschuwen voor voertuigen en personen. Nooit zeggen dat iets veilig is.
 
 ## Licentie
 
