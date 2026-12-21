@@ -6,6 +6,7 @@ NaviApp/Info.plist
 Model/
 build-model/
 build/
+build-test/
 Payload/
 *.ipa
 *.pt

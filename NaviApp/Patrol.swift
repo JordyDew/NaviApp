@@ -100,9 +100,7 @@ final class Patrol {
                     let isStairs = wantStairs && d.label == "stairs" && d.confidence >= Patrol.minimumStairsConfidence
                     var isLift = false
                     if wantLifts, d.label == "door", d.confidence >= 0.35 {
-                        let hasHandle = handles.contains { d.box.contains(CGPoint(x: $0.midX, y: $0.midY)) }
-                        let around = d.box.insetBy(dx: -d.box.width * 0.6, dy: -d.box.height * 0.3)
-                        isLift = !hasHandle && hints.contains { around.contains(CGPoint(x: $0.midX, y: $0.midY)) }
+                        isLift = LiftPanel.isLiftDoor(d.box, handles: handles, hints: hints)
                     }
                     guard isStairs || isLift, let depthMap else { continue }
                     let native = Geometry.nativeRect(fromUpright: d.box)

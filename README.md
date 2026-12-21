@@ -114,7 +114,13 @@ Het model herkent de 601 klassen van Open Images V7, dus veel objecten zijn al b
 
 ## Opbouw
 
-- `Guide.swift`: zoeken, objecten in de ruimte bijhouden, begeleiden.
+- `Guide.swift`: de kern: de camera, in welke stand de app staat, en spreken. De onderdelen staan in aparte bestanden:
+  - `Guide+Search.swift`: objecten zoeken en ernaar begeleiden;
+  - `Guide+Detour.swift`: de omweg;
+  - `Guide+Signs.swift`: bordjes lezen;
+  - `Guide+Lift.swift`: liftknoppen;
+  - `Guide+Navi.swift`: de Navi-stand;
+  - `Guide+Extras.swift`: beschrijven via Claude en foute meldingen.
 - `Detector.swift`: het herkenningsmodel (Core ML via Vision).
 - `Geometry.swift`: van camerabeeld en diepte naar een punt in de ruimte, en de zinnen voor afstand en richting.
 - `HeadObstacleWatcher.swift`: obstakels op hoofdhoogte, te dichtbij en randen naar beneden uit de LiDAR-diepte.
@@ -132,7 +138,7 @@ Het model herkent de 601 klassen van Open Images V7, dus veel objecten zijn al b
 - `Speaker.swift`: spraak. Als VoiceOver aan staat, gebruikt de app de stem en snelheid van VoiceOver.
 - `Intents.swift`: Siri en Opdrachten.
 
-Het Xcode-project wordt gemaakt met XcodeGen uit `project.yml`. Het model wordt in de GitHub-build gedownload en omgezet; het staat niet in de repository.
+Het Xcode-project wordt gemaakt met XcodeGen uit `project.yml`. In `NaviAppTests` staan automatische tests voor links en rechts, afstanden, spraakcommando's en liftknoppen. Ze draaien bij elke build; als er een mislukt, komt er geen nieuwe versie online. Het model wordt in de GitHub-build gedownload en omgezet; het staat niet in de repository.
 
 ## Plannen voor later
 

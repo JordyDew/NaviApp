@@ -130,20 +130,8 @@ final class ObstacleWatcher {
 
     private func scan(depthMap: CVPixelBuffer, confidence: CVPixelBuffer?, camera: ARCamera, floorY: Float?,
                       options: Options, limits: (head: Float, near: Float, drop: Float)) -> [Alert: Finding] {
-        CVPixelBufferLockBaseAddress(depthMap, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(depthMap, .readOnly) }
-        if let confidence { CVPixelBufferLockBaseAddress(confidence, .readOnly) }
-        defer { if let confidence { CVPixelBufferUnlockBaseAddress(confidence, .readOnly) } }
-
-        guard let base = CVPixelBufferGetBaseAddress(depthMap) else { return [:] }
-        let width = CVPixelBufferGetWidth(depthMap)
-        let height = CVPixelBufferGetHeight(depthMap)
-        let rowBytes = CVPixelBufferGetBytesPerRow(depthMap)
-        let confBase = confidence.flatMap { CVPixelBufferGetBaseAddress($0) }
-        let confRowBytes = confidence.map { CVPixelBufferGetBytesPerRow($0) } ?? 0
-
         let t = camera.transform
-        let origin = simd_float3(t.columns.3.x, t.columns.3.y, t.columns.3.z)
+        let origin = t.position
         var forward = -simd_float3(t.columns.2.x, 0, t.columns.2.z)
         guard simd_length(forward) > 0.3 else { return [:] } // phone pointing at floor or sky
         forward = simd_normalize(forward)
@@ -165,39 +153,29 @@ final class ObstacleWatcher {
         var dropHit: Finding?
         var dropCount = 0
 
-        let step = 3
-        for y in stride(from: 0, to: height, by: step) {
-            let row = base.advanced(by: y * rowBytes).assumingMemoryBound(to: Float32.self)
-            let confRow = confBase?.advanced(by: y * confRowBytes).assumingMemoryBound(to: UInt8.self)
-            for x in stride(from: 0, to: width, by: step) {
-                let d = row[x]
-                guard d.isFinite, d > 0.1, d < 5 else { continue }
-                if let confRow, confRow[x] < UInt8(ARConfidenceLevel.medium.rawValue) { continue }
+        Geometry.forEachDepth(depthMap, confidence: confidence, step: 3, range: 0.1...5) { p, d in
+            let v = Geometry.worldPoint(p, depth: d, camera: camera) - origin
+            let ahead = simd_dot(v, forward)
+            let side = simd_dot(v, right)
+            guard ahead >= nearest, ahead <= farthest, abs(side) <= corridorHalfWidth else { return }
+            let angle = atan2(side, ahead) * 180 / .pi
 
-                let p = CGPoint(x: (CGFloat(x) + 0.5) / CGFloat(width), y: (CGFloat(y) + 0.5) / CGFloat(height))
-                let v = Geometry.worldPoint(p, depth: d, camera: camera) - origin
-                let ahead = simd_dot(v, forward)
-                let side = simd_dot(v, right)
-                guard ahead >= nearest, ahead <= farthest, abs(side) <= corridorHalfWidth else { continue }
-                let angle = atan2(side, ahead) * 180 / .pi
-
-                if options.headHeight, ahead <= limits.head {
-                    let bin = Int(ahead / binSize)
-                    if upperBand.contains(v.y) {
-                        upper[bin] += 1
-                        upperSide[bin] += angle
-                    } else if lowerBand.contains(v.y) {
-                        lower[bin] += 1
-                    }
+            if options.headHeight, ahead <= limits.head {
+                let bin = Int(ahead / binSize)
+                if upperBand.contains(v.y) {
+                    upper[bin] += 1
+                    upperSide[bin] += angle
+                } else if lowerBand.contains(v.y) {
+                    lower[bin] += 1
                 }
-                if options.near, ahead <= limits.near, v.y >= bodyLow, v.y <= 0.6,
-                   ahead < (nearHit?.distance ?? .infinity) {
-                    nearHit = Finding(distance: ahead, angle: angle)
-                }
-                if options.drop, floorRelative != nil, ahead <= limits.drop, v.y < dropBelow {
-                    dropCount += 1
-                    if ahead < (dropHit?.distance ?? .infinity) { dropHit = Finding(distance: ahead, angle: angle) }
-                }
+            }
+            if options.near, ahead <= limits.near, v.y >= bodyLow, v.y <= 0.6,
+               ahead < (nearHit?.distance ?? .infinity) {
+                nearHit = Finding(distance: ahead, angle: angle)
+            }
+            if options.drop, floorRelative != nil, ahead <= limits.drop, v.y < dropBelow {
+                dropCount += 1
+                if ahead < (dropHit?.distance ?? .infinity) { dropHit = Finding(distance: ahead, angle: angle) }
             }
         }
 

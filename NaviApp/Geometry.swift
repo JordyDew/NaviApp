@@ -1,6 +1,11 @@
 import ARKit
 import simd
 
+extension simd_float4x4 {
+    /// The translation part: where a camera or anchor is in world space.
+    var position: simd_float3 { simd_float3(columns.3.x, columns.3.y, columns.3.z) }
+}
+
 enum Geometry {
     /// Converts a normalized upright (portrait, top-left origin) rect to the
     /// native landscape sensor image (top-left origin). Upright (ux, uy) = native (1 - ly, lx).
@@ -15,39 +20,54 @@ enum Geometry {
         return (i.width * i.height) / (a.width * a.height)
     }
 
-    /// Nearest-surface depth (metres) inside the middle of `rect` (normalized native coordinates).
-    static func sampleDepth(_ depthMap: CVPixelBuffer, confidence: CVPixelBuffer?, in rect: CGRect) -> Float? {
+    /// Visits LiDAR depth samples (metres) of at least medium confidence within `range`,
+    /// with their normalized native image position. `region` limits it to part of the
+    /// image (normalized native coordinates); `step` skips pixels.
+    static func forEachDepth(_ depthMap: CVPixelBuffer, confidence: CVPixelBuffer?,
+                             region: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1),
+                             step: Int, range: ClosedRange<Float>,
+                             _ visit: (CGPoint, Float) -> Void) {
         CVPixelBufferLockBaseAddress(depthMap, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(depthMap, .readOnly) }
         if let confidence { CVPixelBufferLockBaseAddress(confidence, .readOnly) }
         defer { if let confidence { CVPixelBufferUnlockBaseAddress(confidence, .readOnly) } }
 
-        guard let base = CVPixelBufferGetBaseAddress(depthMap) else { return nil }
+        guard let base = CVPixelBufferGetBaseAddress(depthMap) else { return }
         let width = CVPixelBufferGetWidth(depthMap)
         let height = CVPixelBufferGetHeight(depthMap)
         let rowBytes = CVPixelBufferGetBytesPerRow(depthMap)
         let confBase = confidence.flatMap { CVPixelBufferGetBaseAddress($0) }
         let confRowBytes = confidence.map { CVPixelBufferGetBytesPerRow($0) } ?? 0
+        let minimumConfidence = UInt8(ARConfidenceLevel.medium.rawValue)
 
-        let inner = rect.insetBy(dx: rect.width * 0.3, dy: rect.height * 0.3)
-        let x0 = max(0, Int(inner.minX * CGFloat(width)))
-        let x1 = min(width - 1, Int(inner.maxX * CGFloat(width)))
-        let y0 = max(0, Int(inner.minY * CGFloat(height)))
-        let y1 = min(height - 1, Int(inner.maxY * CGFloat(height)))
-        guard x1 >= x0, y1 >= y0 else { return nil }
+        let x0 = max(0, Int(region.minX * CGFloat(width)))
+        let x1 = min(width - 1, Int(region.maxX * CGFloat(width)))
+        let y0 = max(0, Int(region.minY * CGFloat(height)))
+        let y1 = min(height - 1, Int(region.maxY * CGFloat(height)))
+        guard x1 >= x0, y1 >= y0 else { return }
+        let step = max(1, step)
 
-        let stepX = max(1, (x1 - x0) / 12)
-        let stepY = max(1, (y1 - y0) / 12)
-        var values: [Float] = []
-        for y in stride(from: y0, through: y1, by: stepY) {
+        for y in stride(from: y0, through: y1, by: step) {
             let row = base.advanced(by: y * rowBytes).assumingMemoryBound(to: Float32.self)
             let confRow = confBase?.advanced(by: y * confRowBytes).assumingMemoryBound(to: UInt8.self)
-            for x in stride(from: x0, through: x1, by: stepX) {
+            for x in stride(from: x0, through: x1, by: step) {
                 let d = row[x]
-                guard d.isFinite, d > 0.2 else { continue }
-                if let confRow, confRow[x] < UInt8(ARConfidenceLevel.medium.rawValue) { continue }
-                values.append(d)
+                guard d.isFinite, range.contains(d) else { continue }
+                if let confRow, confRow[x] < minimumConfidence { continue }
+                visit(CGPoint(x: (CGFloat(x) + 0.5) / CGFloat(width), y: (CGFloat(y) + 0.5) / CGFloat(height)), d)
             }
+        }
+    }
+
+    /// Nearest-surface depth (metres) inside the middle of `rect` (normalized native coordinates).
+    static func sampleDepth(_ depthMap: CVPixelBuffer, confidence: CVPixelBuffer?, in rect: CGRect) -> Float? {
+        let inner = rect.insetBy(dx: rect.width * 0.3, dy: rect.height * 0.3)
+        // About 12 samples across the smaller side of the region.
+        let pixelsAcross = min(inner.width * CGFloat(CVPixelBufferGetWidth(depthMap)),
+                               inner.height * CGFloat(CVPixelBufferGetHeight(depthMap)))
+        var values: [Float] = []
+        forEachDepth(depthMap, confidence: confidence, region: inner, step: Int(pixelsAcross) / 12, range: 0.2...100) { _, d in
+            values.append(d)
         }
         guard values.count >= 3 else { return nil }
         values.sort()

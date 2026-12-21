@@ -86,34 +86,10 @@ final class SpaceMap {
     /// Adds one depth frame to the map and returns the current floor height.
     @discardableResult
     private func integrate(depthMap: CVPixelBuffer, confidence: CVPixelBuffer?, camera: ARCamera, now: TimeInterval) -> Float? {
-        CVPixelBufferLockBaseAddress(depthMap, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(depthMap, .readOnly) }
-        if let confidence { CVPixelBufferLockBaseAddress(confidence, .readOnly) }
-        defer { if let confidence { CVPixelBufferUnlockBaseAddress(confidence, .readOnly) } }
-
-        guard let base = CVPixelBufferGetBaseAddress(depthMap) else { return floorY }
-        let width = CVPixelBufferGetWidth(depthMap)
-        let height = CVPixelBufferGetHeight(depthMap)
-        let rowBytes = CVPixelBufferGetBytesPerRow(depthMap)
-        let confBase = confidence.flatMap { CVPixelBufferGetBaseAddress($0) }
-        let confRowBytes = confidence.map { CVPixelBufferGetBytesPerRow($0) } ?? 0
-
-        let t = camera.transform.columns.3
-        let cameraPosition = simd_float3(t.x, t.y, t.z)
-
+        let cameraPosition = camera.transform.position
         var points: [simd_float3] = []
-        points.reserveCapacity(width * height / 16)
-        let step = 4
-        for y in stride(from: 0, to: height, by: step) {
-            let row = base.advanced(by: y * rowBytes).assumingMemoryBound(to: Float32.self)
-            let confRow = confBase?.advanced(by: y * confRowBytes).assumingMemoryBound(to: UInt8.self)
-            for x in stride(from: 0, to: width, by: step) {
-                let d = row[x]
-                guard d.isFinite, d > 0.2, d < 5 else { continue }
-                if let confRow, confRow[x] < UInt8(ARConfidenceLevel.medium.rawValue) { continue }
-                let p = CGPoint(x: (CGFloat(x) + 0.5) / CGFloat(width), y: (CGFloat(y) + 0.5) / CGFloat(height))
-                points.append(Geometry.worldPoint(p, depth: d, camera: camera))
-            }
+        Geometry.forEachDepth(depthMap, confidence: confidence, step: 4, range: 0.2...5) { p, d in
+            points.append(Geometry.worldPoint(p, depth: d, camera: camera))
         }
 
         // Floor: the low end of points well below the phone, smoothed over time.

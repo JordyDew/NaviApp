@@ -45,6 +45,18 @@ jobs:
           brew install xcodegen
           xcodegen generate
 
+      - name: Test on a simulator
+        run: |
+          set -o pipefail
+          # First available iPhone simulator; its name changes with each Xcode.
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for r in d.values() for x in r if x["name"].startswith("iPhone")))')
+          xcodebuild test \
+            -project NaviApp.xcodeproj \
+            -scheme NaviApp \
+            -destination "id=$DEVICE" \
+            -derivedDataPath build-test \
+            CODE_SIGNING_ALLOWED=NO
+
       - name: Build (unsigned)
         run: |
           set -o pipefail

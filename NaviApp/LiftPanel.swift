@@ -105,6 +105,15 @@ enum LiftPanel {
         }
     }
 
+    /// A door is taken for a lift door when it has no handle and floor numbers or the word
+    /// "lift" sit next to or above it. All boxes upright, normalized.
+    static func isLiftDoor(_ door: CGRect, handles: [CGRect], hints: [CGRect]) -> Bool {
+        let center: (CGRect) -> CGPoint = { CGPoint(x: $0.midX, y: $0.midY) }
+        guard !handles.contains(where: { door.contains(center($0)) }) else { return false }
+        let around = door.insetBy(dx: -door.width * 0.6, dy: -door.height * 0.3)
+        return hints.contains { around.contains(center($0)) }
+    }
+
     /// "Liftknoppen van boven naar onder: 5 en 6, 3 en 4, 1 en 2, 0 en min 1."
     static func describe(_ buttons: [LiftButton]) -> String {
         guard !buttons.isEmpty else { return "Ik zie geen liftknoppen. Ga dichter bij het paneel staan en vraag het opnieuw." }
