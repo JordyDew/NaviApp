@@ -33,7 +33,8 @@ jobs:
       - name: Export and compile model
         if: steps.model-cache.outputs.cache-hit != 'true'
         run: |
-          pip install "ultralytics==8.3.*"
+          # coremltools is tested up to torch 2.7; newer torch drops torch.jit.trace.
+          pip install "torch==2.7.0" "torchvision==0.22.0" "coremltools==9.0" "ultralytics==8.3.*"
           python scripts/export_model.py
           mkdir -p Model
           xcrun coremlcompiler compile build-model/NaviDetector.* Model/
